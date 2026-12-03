@@ -233,10 +233,37 @@ final class B005EnvelopeVerifierTests: XCTestCase {
   func testAuthorityOperationAcceptsRegistryBoundWindow() throws {
     let registeredWindow: ClosedRange<Int64> = (5_999_990 * 300)...(6_000_011 * 300 - 1)
     let result = authorityRun(enin: 6_000_000, definitionWindow: registeredWindow)
-    XCTAssertEqual(result.status, 0, result.stderr)
+    guard result.status == 0 else { return XCTFail(result.stderr) }
     let receipt = try outputObject(result.stdout)
     XCTAssertEqual(receipt["validFromEnin"] as? Int, 5_999_990)
     XCTAssertEqual(receipt["validThroughEnin"] as? Int, 6_000_010)
+  }
+
+  func testAuthorityOperationRequiresDefinitionBoundsInContextDigest() {
+    let invalid = B005EnvelopeVerifierResult(status: 1, stdout: "", stderr: "B005_AUTH_INVALID_CONTEXT\n")
+    let replacements = [
+      (#","definitionValidFromUnixSeconds":1799994000"#, ""),
+      (#""definitionValidFromUnixSeconds":1799994000"#, #""definitionValidFromUnixSeconds":1799994001"#),
+      (#""definitionValidUntilUnixSeconds":1800006299"#, #""definitionValidUntilUnixSeconds":1800006300"#)
+    ]
+    for (oldValue, newValue) in replacements {
+      let result = authorityRun(enin: 6_000_000) { request in
+        XCTAssertTrue(request.contains(oldValue))
+        return request.replacingOccurrences(of: oldValue, with: newValue)
+      }
+      XCTAssertEqual(result, invalid)
+    }
+  }
+
+  func testAuthorityOperationChecksBothRegistryWindowBoundaries() {
+    let firstSecond = Int64(5_999_990 * 300)
+    let lastSecond = Int64(6_000_011 * 300 - 1)
+    let mismatch = B005EnvelopeVerifierResult(
+      status: 1, stdout: "", stderr: "B005_AUTH_DEFINITION_WINDOW_MISMATCH\n"
+    )
+    for incompatibleWindow in [(firstSecond + 1)...lastSecond, firstSecond...(lastSecond - 1)] {
+      XCTAssertEqual(authorityRun(enin: 6_000_000, definitionWindow: incompatibleWindow), mismatch)
+    }
   }
 
   func testAuthorityOperationReportsExpiryWhenDelegateCertificateStartsLater() {
@@ -265,7 +292,7 @@ final class B005EnvelopeVerifierTests: XCTestCase {
   private func authorityRun(
     enin: Int, publicKey: String? = nil, role: String = "authority-direct",
     corruptDigest: Bool = false, envelope: String? = nil,
-    definitionWindow: ClosedRange<Int64>? = nil, transform: (String) -> String = { $0 }
+    definitionWindow: ClosedRange<Int64> = 1_799_994_000...1_800_006_299, transform: (String) -> String = { $0 }
   ) -> B005EnvelopeVerifierResult {
     let key = publicKey ?? vector("authority_public_key")
     let definitionDigest = String(repeating: "11", count: 32)
@@ -273,14 +300,11 @@ final class B005EnvelopeVerifierTests: XCTestCase {
     var bytes = Array("barnard-b005-authorization-context:v1\0".utf8)
     bytes.append(contentsOf: hexBytes(definitionDigest))
     bytes.append(contentsOf: hexBytes(eventId))
-    var windowMembers = ""
-    if let definitionWindow {
-      for bound in [definitionWindow.lowerBound, definitionWindow.upperBound] {
-        var bigEndian = bound.bigEndian
-        withUnsafeBytes(of: &bigEndian) { bytes.append(contentsOf: $0) }
-      }
-      windowMembers = #","definitionValidFromUnixSeconds":\#(definitionWindow.lowerBound),"definitionValidUntilUnixSeconds":\#(definitionWindow.upperBound)"#
+    for bound in [definitionWindow.lowerBound, definitionWindow.upperBound] {
+      var bigEndian = bound.bigEndian
+      withUnsafeBytes(of: &bigEndian) { bytes.append(contentsOf: $0) }
     }
+    let windowMembers = #","definitionValidFromUnixSeconds":\#(definitionWindow.lowerBound),"definitionValidUntilUnixSeconds":\#(definitionWindow.upperBound)"#
     bytes.append(1)
     bytes.append(contentsOf: hexBytes(key))
     bytes.append(role == "authority-direct" ? 0 : 1)

@@ -164,6 +164,7 @@ public enum B005EnvelopeVerifier {
 public enum B005AuthorityVerifier {
   public static let maxInputBytes = 8_192
   public static let maxOutputBytes = 1_024
+  private static let maxDefinitionUnixSeconds: Int64 = 9_007_199_254_740_991
 
   public static func run(input: Data) -> B005EnvelopeVerifierResult {
     guard input.count <= maxInputBytes, !input.contains(0),
@@ -175,7 +176,10 @@ public enum B005AuthorityVerifier {
           request.kind == "BARNARD_B005_AUTHORITY_VERIFY_REQUEST_V1",
           (0...Int64(UInt32.max)).contains(request.verificationEnin),
           let contextObject = object["authorizationContext"] as? [String: Any],
-          Set(contextObject.keys) == ["eventIdHex", "definitionSha256Hex", "contextDigestHex", "signers"],
+          Set(contextObject.keys) == [
+            "eventIdHex", "definitionSha256Hex", "definitionValidFromUnixSeconds",
+            "definitionValidUntilUnixSeconds", "contextDigestHex", "signers"
+          ],
           let signerObjects = contextObject["signers"] as? [[String: Any]],
           signerObjects.allSatisfy({ Set($0.keys) == ["publicKeyHex", "role"] }),
           let context = validateContext(request.authorizationContext)
@@ -190,10 +194,19 @@ public enum B005AuthorityVerifier {
     }
     let current = verify(request.verificationEnin)
     var expired: BarnardB005VerifiedEnvelope?
-    // Structural scheduling data only selects a second SDK verification for error reporting.
+    // Structural fields select only a bounded range of times for error reporting.
+    // A delegate's certificate may become valid after the relay window begins.
     if current == nil, let fields = BarnardB005EnvelopeV2.schedulingFields(container: container),
-       request.verificationEnin >= fields.relayExpiresAtEnin {
-      expired = verify(fields.validFromEnin)
+       request.verificationEnin >= fields.relayExpiresAtEnin,
+       fields.validFromEnin < fields.relayExpiresAtEnin,
+       fields.relayExpiresAtEnin <= fields.validThroughEnin,
+       fields.relayExpiresAtEnin - fields.validFromEnin <= BarnardB005EnvelopeV2.maxRelayWindowEnins {
+      for enin in fields.validFromEnin..<fields.relayExpiresAtEnin {
+        if let historical = verify(enin) {
+          expired = historical
+          break
+        }
+      }
     }
     guard let verified = current ?? expired else { return failure(.signatureVerificationFailed) }
     guard hex(verified.eventId) == context.eventIdHex else { return failure(.signerUnauthorized) }
@@ -201,6 +214,10 @@ public enum B005AuthorityVerifier {
     guard context.signers.contains(where: { $0.publicKeyHex == signerHex && $0.role == verified.signerRole.rawValue }) else {
       return failure(.signerUnauthorized)
     }
+    guard BarnardB005EnvelopeV2.registryWindowContains(
+      verified, validFromUnixSeconds: context.definitionValidFromUnixSeconds,
+      validUntilUnixSeconds: context.definitionValidUntilUnixSeconds
+    ) else { return failure(.definitionWindowMismatch) }
     guard current != nil else { return failure(.signedWindowExpired) }
 
     let receipt = Receipt(
@@ -260,9 +277,16 @@ public enum B005AuthorityVerifier {
     guard let eventId = decodeHex(context.eventIdHex, count: 32),
           let definitionDigest = decodeHex(context.definitionSha256Hex, count: 32),
           decodeHex(context.contextDigestHex, count: 32) != nil,
+          (0...maxDefinitionUnixSeconds).contains(context.definitionValidFromUnixSeconds),
+          (context.definitionValidFromUnixSeconds...maxDefinitionUnixSeconds).contains(context.definitionValidUntilUnixSeconds),
           (1...64).contains(context.signers.count) else { return nil }
     var previous: (String, String)?
-    var encoded = Array("barnard-b005-authorization-context:v1\0".utf8) + definitionDigest + eventId + [UInt8(context.signers.count)]
+    var encoded = Array("barnard-b005-authorization-context:v1\0".utf8) + definitionDigest + eventId
+    for bound in [context.definitionValidFromUnixSeconds, context.definitionValidUntilUnixSeconds] {
+      var bigEndian = bound.bigEndian
+      withUnsafeBytes(of: &bigEndian) { encoded.append(contentsOf: $0) }
+    }
+    encoded.append(UInt8(context.signers.count))
     for signer in context.signers {
       guard let key = decodeHex(signer.publicKeyHex, count: 33), ["authority-direct", "delegate"].contains(signer.role),
             BarnardB005NativeRecoverer().isValidCompressedKey(key) else { return nil }
@@ -287,9 +311,24 @@ public enum B005AuthorityVerifier {
   }
   private static func hex(_ bytes: [UInt8]) -> String { bytes.map { String(format: "%02x", $0) }.joined() }
 
-  public enum ErrorCode: String { case invalidAuthorizationContext = "B005_AUTH_INVALID_CONTEXT", signerUnauthorized = "B005_AUTH_SIGNER_UNAUTHORIZED", signatureVerificationFailed = "B005_AUTH_SIGNATURE_VERIFICATION_FAILED", signedWindowExpired = "B005_AUTH_SIGNED_WINDOW_EXPIRED" }
+  public enum ErrorCode: String {
+    case invalidAuthorizationContext = "B005_AUTH_INVALID_CONTEXT"
+    case signerUnauthorized = "B005_AUTH_SIGNER_UNAUTHORIZED"
+    case signatureVerificationFailed = "B005_AUTH_SIGNATURE_VERIFICATION_FAILED"
+    case definitionWindowMismatch = "B005_AUTH_DEFINITION_WINDOW_MISMATCH"
+    case signedWindowExpired = "B005_AUTH_SIGNED_WINDOW_EXPIRED"
+  }
+
   private struct Request: Decodable { let kind: String; let signedEnvelopeHex: String; let verificationEnin: Int64; let authorizationContext: AuthorizationContext }
-  private struct AuthorizationContext: Codable { let eventIdHex: String; let definitionSha256Hex: String; let contextDigestHex: String; let signers: [Signer] }
+
+  private struct AuthorizationContext: Decodable {
+    let eventIdHex: String
+    let definitionSha256Hex: String
+    let definitionValidFromUnixSeconds: Int64
+    let definitionValidUntilUnixSeconds: Int64
+    let contextDigestHex: String
+    let signers: [Signer]
+  }
   private struct Signer: Codable { let publicKeyHex: String; let role: String }
   private struct Receipt: Encodable { let kind, envelopeSha256Hex, authorizationContextDigestHex, eventIdHex, signerPublicKeyHex, signerRole: String; let validFromEnin, validThroughEnin, relayExpiresAtEnin: Int64 }
 }

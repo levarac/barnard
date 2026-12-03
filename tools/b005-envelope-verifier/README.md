@@ -62,14 +62,18 @@ It accepts the canonical signed-envelope bytes, `verificationEnin`, and an autho
 It neither selects an RPC endpoint nor fetches, authenticates, or blesses a registry snapshot.
 
 The caller obtains the registered definition and signer set through its own authenticated registry
-path. It sets `definitionSha256Hex` to SHA-256 of the registry's canonical definition bytes and
-`eventIdHex` to that definition's identity. Signers must be sorted strictly by public-key hex then
-role, with no duplicates. The binding is:
+path. It sets `definitionSha256Hex` to SHA-256 of the registry's canonical definition bytes,
+`eventIdHex` to that definition's identity, and `definitionValidFromUnixSeconds` and
+`definitionValidUntilUnixSeconds` to its inclusive validity bounds. Both bounds are required
+JSON integers in `0...2^53-1`, in ascending order. Signers must be sorted strictly by public-key
+hex then role, with no duplicates. The binding is:
 
 ```
 contextDigest = SHA256(
   UTF8("barnard-b005-authorization-context:v1") || 0x00 ||
-  definitionSha256 || eventId || uint8(signerCount) ||
+  definitionSha256 || eventId ||
+  uint64be(definitionValidFromUnixSeconds) || uint64be(definitionValidUntilUnixSeconds) ||
+  uint8(signerCount) ||
   each(compressedPublicKey || roleByte)
 )
 roleByte: authority-direct = 0, delegate = 1
@@ -78,9 +82,11 @@ roleByte: authority-direct = 0, delegate = 1
 The caller pins both `definitionSha256Hex` and `contextDigestHex` to the authenticated registry
 result. Recomputing this digest only checks input integrity; the CLI does not assert registry
 provenance. Input is capped at 8 KiB, canonical envelope bytes at 508 bytes, and stdout at 1 KiB.
-The SDK verifier is the sole authority for signature, signer recovery, mode, and window. The
-structure-only scheduling accessor can only distinguish an expired verified envelope after a
-second SDK verification; it can never authorize a success.
+The SDK verifies the signature, signer, role, and relay window. The verifier also requires the
+signed event window to fit within the registered window, counting only complete ENINs. To
+classify expiry, the verifier can check earlier instants within the signed relay window, up to
+12 ENINs, including when a delegation certificate starts later. Only verification at the
+requested ENIN can produce a receipt.
 
 Success emits one JSON line with `kind`, SHA-256 of the exact input envelope bytes,
 authorization-context digest, registered event identity, authenticated signer compressed public
@@ -94,7 +100,9 @@ Stable stderr error codes are:
 - `B005_AUTH_SIGNER_UNAUTHORIZED`: authenticated signer is absent, has the wrong allowed role, or
   the envelope identity differs from the registered definition identity;
 - `B005_AUTH_SIGNATURE_VERIFICATION_FAILED`: malformed envelope or failed SDK verification;
-- `B005_AUTH_SIGNED_WINDOW_EXPIRED`: an otherwise SDK-verified envelope is at or beyond its
+- `B005_AUTH_DEFINITION_WINDOW_MISMATCH`: the signed event window extends outside the
+  registered definition's complete ENINs;
+- `B005_AUTH_SIGNED_WINDOW_EXPIRED`: an otherwise authorized envelope is at or beyond its
   exclusive relay expiry.
 
 ### Reproducible release build and pinning

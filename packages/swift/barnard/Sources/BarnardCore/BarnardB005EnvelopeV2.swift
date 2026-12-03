@@ -297,6 +297,7 @@ public enum BarnardB005StructureError: Equatable {
 public enum BarnardB005EnvelopeV2 {
   public static let formatVersion: UInt8 = 3
   public static let envelopeVersion: UInt8 = 1
+  public static let maxRelayWindowEnins: Int64 = 12
 
   /// Clock-independent structural validation of a container, shared by
   /// `verify` and by any caller that must judge a container's shape without a
@@ -406,7 +407,7 @@ public enum BarnardB005EnvelopeV2 {
     // there for every currentEnin. Refuse it here rather than emit bytes nobody can verify.
     guard fields.validFromEnin < fields.relayExpiresAtEnin,
           fields.relayExpiresAtEnin <= fields.validThroughEnin else { return .failure(.validityWindow) }
-    guard UInt64(fields.relayExpiresAtEnin) - UInt64(fields.validFromEnin) <= 12 else { return .failure(.relayLifetime) }
+    guard UInt64(fields.relayExpiresAtEnin) - UInt64(fields.validFromEnin) <= UInt64(maxRelayWindowEnins) else { return .failure(.relayLifetime) }
 
     let nameBytes = Array(fields.eventDisplayName.utf8)
     guard (1...64).contains(nameBytes.count) else { return .failure(.displayNameLength) }
@@ -519,7 +520,7 @@ public enum BarnardB005EnvelopeV2 {
     let nameBytes = Array(envelope[nameStart..<certLengthOffset])
     guard let name = strictDisplayName(nameBytes, nameValidator: nameValidator) else { return nil }
     guard let ksDigest = keySetDigest(keys), let eventId = computeEventId(registrar: registrar, anchorOperator: anchor, nonce: nonce, keySetDigest: ksDigest) else { return nil }
-    guard validFrom <= now, now < expires, expires <= validThrough, expires >= validFrom, expires - validFrom <= 12 else { return nil }
+    guard validFrom <= now, now < expires, expires <= validThrough, expires >= validFrom, expires - validFrom <= maxRelayWindowEnins else { return nil }
     if joinMode == 0 {
       guard codeHash == openEventCodeHash(eventId: eventId) else { return nil }
     }
@@ -598,33 +599,32 @@ public enum BarnardB005EnvelopeV2 {
   /// `.VALIDITY_WINDOW` mismatch before any of this arithmetic runs, so every input to it stays
   /// non-negative and the conversion never negates `Int64.min` (which traps in Swift).
   public static func registryAgreement(_ verified: BarnardB005VerifiedEnvelope, definition: BarnardEventDefinitionV1) -> BarnardRegistryAgreement {
-    let eninPerSecond = Int64(verified.eninSeconds)
-    let validFrom = definition.validFromUnixSeconds
-    let validUntil = definition.validUntilUnixSeconds
-    let windowIsWellFormed = eninPerSecond > 0 && validFrom >= 0 && validUntil >= 0 && validFrom <= validUntil
-    let registryStartEnin: Int64? = windowIsWellFormed ? -floorDiv(-validFrom, eninPerSecond) : nil
-    let registryEndEnin: Int64? = windowIsWellFormed ? {
-      // expectedThrough = floorDiv(validUntil + 1, eninPerSecond) - 1, via the floorMod identity
-      // (see the Kotlin counterpart's comment) so validUntil + 1 is never actually formed.
-      let q = floorDiv(validUntil, eninPerSecond)
-      let r = floorMod(validUntil, eninPerSecond)
-      return r == eninPerSecond - 1 ? q : q - 1
-    }() : nil
     var mismatches: Set<BarnardRegistryMismatchField> = []
     if verified.eventId != definition.eventId { mismatches.insert(.EVENT_ID) }
     if verified.eventCodeHash != definition.eventCodeHash { mismatches.insert(.EVENT_CODE_HASH) }
     if verified.keySetDigest != definition.keySetDigest { mismatches.insert(.KEY_SET_DIGEST) }
     if verified.joinMode != definition.joinMode { mismatches.insert(.JOIN_MODE) }
-    let windowIsContained: Bool
-    if let registryStart = registryStartEnin, let registryEnd = registryEndEnin {
-      windowIsContained = verified.validFromEnin <= verified.validThroughEnin
-        && registryStart <= verified.validFromEnin
-        && verified.validThroughEnin <= registryEnd
-    } else {
-      windowIsContained = false
+    if !registryWindowContains(verified, validFromUnixSeconds: definition.validFromUnixSeconds,
+                               validUntilUnixSeconds: definition.validUntilUnixSeconds) {
+      mismatches.insert(.VALIDITY_WINDOW)
     }
-    if !windowIsContained { mismatches.insert(.VALIDITY_WINDOW) }
     return mismatches.isEmpty ? .agrees : .mismatched(mismatchedFields: mismatches)
+  }
+
+  /// Checks whether an SDK-verified envelope fits an inclusive registry validity window.
+  /// Only complete ENINs within the registry window are eligible.
+  public static func registryWindowContains(
+    _ verified: BarnardB005VerifiedEnvelope, validFromUnixSeconds: Int64, validUntilUnixSeconds: Int64
+  ) -> Bool {
+    let eninSeconds = Int64(verified.eninSeconds)
+    guard eninSeconds > 0, validFromUnixSeconds >= 0, validFromUnixSeconds <= validUntilUnixSeconds,
+          verified.validFromEnin <= verified.validThroughEnin else { return false }
+    let registryStart = -floorDiv(-validFromUnixSeconds, eninSeconds)
+    // Avoid forming validUntilUnixSeconds + 1, which can overflow.
+    let q = floorDiv(validUntilUnixSeconds, eninSeconds)
+    let r = floorMod(validUntilUnixSeconds, eninSeconds)
+    let registryEnd = r == eninSeconds - 1 ? q : q - 1
+    return registryStart <= verified.validFromEnin && verified.validThroughEnin <= registryEnd
   }
 
   /// Floor division for `Int64`, matching Kotlin's `Math.floorDiv`: rounds toward negative
