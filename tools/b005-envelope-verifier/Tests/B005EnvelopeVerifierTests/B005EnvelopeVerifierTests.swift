@@ -230,6 +230,31 @@ final class B005EnvelopeVerifierTests: XCTestCase {
     XCTAssertEqual(notAuthorized.stderr, "B005_AUTH_SIGNER_UNAUTHORIZED\n")
   }
 
+  func testAuthorityOperationAcceptsRegistryBoundWindow() throws {
+    let registeredWindow: ClosedRange<Int64> = (5_999_990 * 300)...(6_000_011 * 300 - 1)
+    let result = authorityRun(enin: 6_000_000, definitionWindow: registeredWindow)
+    XCTAssertEqual(result.status, 0, result.stderr)
+    let receipt = try outputObject(result.stdout)
+    XCTAssertEqual(receipt["validFromEnin"] as? Int, 5_999_990)
+    XCTAssertEqual(receipt["validThroughEnin"] as? Int, 6_000_010)
+  }
+
+  func testAuthorityOperationReportsExpiryWhenDelegateCertificateStartsLater() {
+    let certificateStart = 5_999_990
+    let expiry = certificateStart + 2
+    let envelope = syntheticEnvelope(
+      validFrom: certificateStart - 1, expires: expiry,
+      delegationCert: hexBytes(vector("v2_delegation_cert")), signingKeyLastByte: 5
+    )
+    let delegate = vector("v2_delegate_public_key")
+    let live = authorityRun(enin: certificateStart, publicKey: delegate, role: "delegate", envelope: envelope)
+    XCTAssertEqual(live.status, 0, live.stderr)
+    let expired = authorityRun(enin: expiry, publicKey: delegate, role: "delegate", envelope: envelope)
+    XCTAssertEqual(expired, B005EnvelopeVerifierResult(
+      status: 1, stdout: "", stderr: "B005_AUTH_SIGNED_WINDOW_EXPIRED\n"
+    ))
+  }
+
   func testThreeEnvelopeSyntheticScheduleVerifiesEndToEnd() {
     for enin in [6_000_000, 6_000_001, 6_000_002] {
       let envelope = syntheticEnvelope(validFrom: enin, expires: enin + 1)
@@ -239,7 +264,8 @@ final class B005EnvelopeVerifierTests: XCTestCase {
 
   private func authorityRun(
     enin: Int, publicKey: String? = nil, role: String = "authority-direct",
-    corruptDigest: Bool = false, envelope: String? = nil, transform: (String) -> String = { $0 }
+    corruptDigest: Bool = false, envelope: String? = nil,
+    definitionWindow: ClosedRange<Int64>? = nil, transform: (String) -> String = { $0 }
   ) -> B005EnvelopeVerifierResult {
     let key = publicKey ?? vector("authority_public_key")
     let definitionDigest = String(repeating: "11", count: 32)
@@ -247,21 +273,31 @@ final class B005EnvelopeVerifierTests: XCTestCase {
     var bytes = Array("barnard-b005-authorization-context:v1\0".utf8)
     bytes.append(contentsOf: hexBytes(definitionDigest))
     bytes.append(contentsOf: hexBytes(eventId))
+    var windowMembers = ""
+    if let definitionWindow {
+      for bound in [definitionWindow.lowerBound, definitionWindow.upperBound] {
+        var bigEndian = bound.bigEndian
+        withUnsafeBytes(of: &bigEndian) { bytes.append(contentsOf: $0) }
+      }
+      windowMembers = #","definitionValidFromUnixSeconds":\#(definitionWindow.lowerBound),"definitionValidUntilUnixSeconds":\#(definitionWindow.upperBound)"#
+    }
     bytes.append(1)
     bytes.append(contentsOf: hexBytes(key))
     bytes.append(role == "authority-direct" ? 0 : 1)
     var digest = BarnardCoreCrypto.sha256(bytes).map { String(format: "%02x", $0) }.joined()
     if corruptDigest { digest = String(repeating: "00", count: 32) }
-    let input = #"{"kind":"BARNARD_B005_AUTHORITY_VERIFY_REQUEST_V1","signedEnvelopeHex":"\#(envelope ?? vector("v1_envelope"))","verificationEnin":\#(enin),"authorizationContext":{"eventIdHex":"\#(eventId)","definitionSha256Hex":"\#(definitionDigest)","contextDigestHex":"\#(digest)","signers":[{"publicKeyHex":"\#(key)","role":"\#(role)"}]}}"#
+    let input = #"{"kind":"BARNARD_B005_AUTHORITY_VERIFY_REQUEST_V1","signedEnvelopeHex":"\#(envelope ?? vector("v1_envelope"))","verificationEnin":\#(enin),"authorizationContext":{"eventIdHex":"\#(eventId)","definitionSha256Hex":"\#(definitionDigest)"\#(windowMembers),"contextDigestHex":"\#(digest)","signers":[{"publicKeyHex":"\#(key)","role":"\#(role)"}]}}"#
     return B005AuthorityVerifier.run(input: Data(transform(input).utf8))
   }
 
-  private func syntheticEnvelope(validFrom: Int, expires: Int) -> String {
+  private func syntheticEnvelope(
+    validFrom: Int, expires: Int, delegationCert: [UInt8] = [], signingKeyLastByte: UInt8 = 3
+  ) -> String {
     let key = hexBytes(vector("authority_public_key"))
     let eventId = BarnardB005EnvelopeV2.computeEventId(registrar: [UInt8](repeating: 0x11, count: 20), anchorOperator: [UInt8](repeating: 0x22, count: 20), nonce: [UInt8](repeating: 0x33, count: 32), keySetDigest: BarnardB005EnvelopeV2.keySetDigest([key])!)!
-    let fields = BarnardB005EnvelopeFields(registrar: [UInt8](repeating: 0x11, count: 20), anchorOperator: [UInt8](repeating: 0x22, count: 20), nonce: [UInt8](repeating: 0x33, count: 32), authorityKeys: [key], joinMode: 0, eninSeconds: 300, validFromEnin: UInt32(validFrom), validThroughEnin: UInt32(expires + 5), relayExpiresAtEnin: UInt32(expires), eventCodeHash: BarnardB005EnvelopeV2.openEventCodeHash(eventId: eventId)!, eventDisplayName: "Synthetic Schedule")
+    let fields = BarnardB005EnvelopeFields(registrar: [UInt8](repeating: 0x11, count: 20), anchorOperator: [UInt8](repeating: 0x22, count: 20), nonce: [UInt8](repeating: 0x33, count: 32), authorityKeys: [key], joinMode: 0, eninSeconds: 300, validFromEnin: UInt32(validFrom), validThroughEnin: UInt32(expires + 5), relayExpiresAtEnin: UInt32(expires), eventCodeHash: BarnardB005EnvelopeV2.openEventCodeHash(eventId: eventId)!, eventDisplayName: "Synthetic Schedule", delegationCert: delegationCert)
     guard case .success(let unsigned) = BarnardB005EnvelopeV2.encodeUnsignedEnvelope(fields, nameValidator: BarnardB005NativeDisplayNameNormalizer(), recoverer: BarnardB005NativeRecoverer()) else { fatalError("fixture encode") }
-    let signature = BarnardCoreSigning.signRecoverable(privateKey: [UInt8](repeating: 0, count: 31) + [3], messageHash32: unsigned.signatureDigest)
+    let signature = BarnardCoreSigning.signRecoverable(privateKey: [UInt8](repeating: 0, count: 31) + [signingKeyLastByte], messageHash32: unsigned.signatureDigest)
     guard case .success(let envelope) = BarnardB005EnvelopeV2.assembleSignedEnvelope(toBeSigned: unsigned.toBeSigned, signature: signature.r + signature.s + [UInt8(signature.v)]) else { fatalError("fixture assemble") }
     return envelope.map { String(format: "%02x", $0) }.joined()
   }
