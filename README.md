@@ -55,6 +55,7 @@ and the reason it is kept in the repository.
 ├── schema/       # Versioned JSON Schema; define language-agnostic public shapes before implementation details.
 ├── scripts/      # Repository checks and sync; keep Dart mirrors aligned with native origins.
 ├── specs/        # Feature specifications; record behavior, boundaries, and privacy decisions independently of code.
+├── test-vectors/ # Shared protocol fixtures consumed by implementation tests.
 └── tools/        # Focused developer utilities; keep one-off protocol and scanner tooling outside SDK packages.
 ```
 
