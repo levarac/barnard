@@ -156,10 +156,43 @@ final class B005EnvelopeVerifierTests: XCTestCase {
   }
 
   func testAuthorityOperationRejectsUnauthorizedSigner() {
-    let result = authorityRun(enin: 6_000_000, publicKey: vector("v2_delegate_public_key"))
-    XCTAssertEqual(result.stderr, "B005_AUTH_SIGNER_UNAUTHORIZED\n")
-    let wrongRole = authorityRun(enin: 6_000_000, role: "delegate")
-    XCTAssertEqual(wrongRole.stderr, "B005_AUTH_SIGNER_UNAUTHORIZED\n")
+    let enin = 6_000_000
+    let envelope = vector("v2_envelope")
+    let delegate = vector("v2_delegate_public_key")
+    let allowed = authorityRun(enin: enin, publicKey: delegate, role: "delegate", envelope: envelope)
+    XCTAssertEqual(allowed.status, 0)
+    XCTAssertEqual(allowed.stderr, "")
+
+    // Keep the signature and verification time fixed. Each request has a
+    // correctly recomputed digest for its own signer list and role.
+    let absent = authorityRun(enin: enin, envelope: envelope)
+    let wrongRole = authorityRun(enin: enin, publicKey: delegate, role: "authority-direct", envelope: envelope)
+    let unauthorized = B005EnvelopeVerifierResult(
+      status: 1, stdout: "", stderr: "B005_AUTH_SIGNER_UNAUTHORIZED\n"
+    )
+    XCTAssertEqual(absent, unauthorized)
+    XCTAssertEqual(wrongRole, unauthorized)
+
+    let absentDirectSigner = authorityRun(enin: enin, publicKey: delegate)
+    let directSignerWithWrongRole = authorityRun(enin: enin, role: "delegate")
+    XCTAssertEqual(absentDirectSigner, unauthorized)
+    XCTAssertEqual(directSignerWithWrongRole, unauthorized)
+  }
+
+  func testAuthorityOperationEnforcesRequestByteLimit() {
+    let inputLimit = 8_192
+    let atLimit = authorityRun(enin: 6_000_000) { request in
+      request + String(repeating: " ", count: inputLimit - request.utf8.count)
+    }
+    XCTAssertEqual(atLimit.status, 0)
+    XCTAssertLessThanOrEqual(atLimit.stdout.utf8.count, 1_024)
+
+    let overLimit = authorityRun(enin: 6_000_000) { request in
+      request + String(repeating: " ", count: inputLimit + 1 - request.utf8.count)
+    }
+    XCTAssertEqual(overLimit, B005EnvelopeVerifierResult(
+      status: 1, stdout: "", stderr: "B005_AUTH_INVALID_CONTEXT\n"
+    ))
   }
 
   func testAuthorityOperationRejectsInvalidContext() {

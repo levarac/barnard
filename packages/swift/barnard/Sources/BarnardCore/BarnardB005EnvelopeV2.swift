@@ -32,18 +32,15 @@ public struct BarnardB005NativeRecoverer: BarnardB005PublicKeyRecovering {
   }
 }
 
-/// A plain struct with an `internal` initializer -- not `public` -- so a consumer outside this
-/// module cannot construct one (in particular, cannot fabricate `receiverState =
-/// .REGISTRY_VERIFIED` directly). The only way to obtain one is `BarnardB005EnvelopeV2.verify`,
-/// which always produces `.UNVERIFIED` or `.RADIO_SELF_VERIFIED`. This SDK never assigns
-/// `.REGISTRY_VERIFIED`: doing so is the responsibility of the component that performed the
-/// authenticated registry read (the host app), per spec 122's receiver policy; tracked as
-/// beid#367 / dispatch#11 (P4).
+/// The mode authenticated by the envelope signature.
 public enum BarnardB005SignerRole: String {
   case authorityDirect = "authority-direct"
   case delegate
 }
 
+/// A verified envelope constructed by the SDK. `BarnardB005EnvelopeV2.verify` returns
+/// an envelope in `.RADIO_SELF_VERIFIED` state on success and `nil` on failure.
+/// Under spec 122, the host owns `.REGISTRY_VERIFIED` after an authenticated registry read.
 public struct BarnardB005VerifiedEnvelope {
   public let receiverState: BarnardB005ReceiverState
   public let relayHopCount: UInt8

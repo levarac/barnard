@@ -1,7 +1,7 @@
 # `b005-envelope-verifier`
 
 macOS SwiftPM CLI that verifies one B005 v2 signed envelope with Barnard's production verifier.
-It accepts no keys, makes no network calls, and writes no raw envelope bytes to logs.
+It accepts no private keys, makes no network calls, and writes no raw envelope bytes to logs.
 
 ## Build and run
 
@@ -68,7 +68,7 @@ role, with no duplicates. The binding is:
 
 ```
 contextDigest = SHA256(
-  UTF8("barnard-b005-authorization-context:v1\\0") ||
+  UTF8("barnard-b005-authorization-context:v1") || 0x00 ||
   definitionSha256 || eventId || uint8(signerCount) ||
   each(compressedPublicKey || roleByte)
 )
