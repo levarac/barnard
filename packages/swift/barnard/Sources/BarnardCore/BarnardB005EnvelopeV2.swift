@@ -38,9 +38,12 @@ public enum BarnardB005SignerRole: String {
   case delegate
 }
 
-/// A verified envelope constructed by the SDK. `BarnardB005EnvelopeV2.verify` returns
-/// an envelope in `.RADIO_SELF_VERIFIED` state on success and `nil` on failure.
-/// Under spec 122, the host owns `.REGISTRY_VERIFIED` after an authenticated registry read.
+/// A verified envelope constructed by the SDK. Its initializer is internal, so
+/// callers outside the module cannot construct an envelope that claims
+/// `.REGISTRY_VERIFIED`. `BarnardB005EnvelopeV2.verify` is the SDK entry point
+/// that produces this type. It returns `.RADIO_SELF_VERIFIED` on success and
+/// `nil` on failure. Under spec 122, the host assigns `.REGISTRY_VERIFIED`
+/// to its own state after an authenticated registry read.
 public struct BarnardB005VerifiedEnvelope {
   public let receiverState: BarnardB005ReceiverState
   public let relayHopCount: UInt8
