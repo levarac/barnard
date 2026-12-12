@@ -10,6 +10,54 @@ PRs, resolved issues, and `specs/` changes by
 `.github/workflows/release-notes.yml`; the entries here are the input the release
 driver draws the drafted summary from (see `RELEASING.md`).
 
+## 0.10.0 — 2026-12-12
+
+*Correction added on 2026-12-12 after the v0.10.0 tag was cut. The tagged
+changelog still listed the B005 error rename under Unreleased and omitted the
+other changes below. These changes shipped in v0.10.0.*
+
+### Breaking
+
+- **B005 structural errors now name `maxRelayHops` at envelope offset `A+15`**
+  (`A = 74 + 33n`), matching specs 122 and 134. Swift: before `BarnardB005StructureError.eventCodeHashTlvType`, after `BarnardB005StructureError.maxRelayHops`; Kotlin: before `BarnardB005StructureError.EVENT_CODE_HASH_TLV_TYPE`, after `BarnardB005StructureError.MAX_RELAY_HOPS`.
+  Consumers with exhaustive Swift `switch` or Kotlin `when` branches must rename
+  the old case to the corresponding new case; no deprecated alias is provided.
+  Rejection behavior is unchanged: this byte must still be exactly `0x02`.
+
+### Added
+
+- **Swift B002 read responses.** Set `BarnardEngine.onB002ReadResponse` on
+  the main queue to inspect the rotating identifier selected for a Bluetooth
+  read, its generation time and interval, the offset, the response bytes and
+  the local dispatch time. The callback runs synchronously after dispatch to
+  CoreBluetooth. It cannot confirm reception by another device. The handler
+  defaults to nil. Keep raw identifiers out of logs and analytics.
+- **Offline B005 verification on macOS.** The Swift package in
+  [tools/b005-envelope-verifier](tools/b005-envelope-verifier/README.md)
+  builds `B005EnvelopeVerifier`. The default operation checks a signed
+  envelope and its relay window. Use `authority-v1` to check the signer,
+  role and signed window against an authenticated definition and signer set
+  you supply. The tool performs no registry lookup. Check the received
+  container before extracting the envelope and keep receipts local.
+
+### Fixed
+
+- **Android device secret initialization.** Sensing and signing now share
+  a lock in each Android SDK package, including the Flutter and React Native
+  integrations. On concurrent first use in one process they use the same
+  stored secret. A failed synchronous write raises an error. This lock does
+  not coordinate multiple processes.
+- **Protocol clarifications.** Specification 122 counts only complete
+  intervals (ENINs) inside the definition. `validThroughEnin` is inclusive
+  and `relayExpiresAtEnin` is exclusive. Specification 134 counts relay
+  density as saturated for 30 seconds from the most recent overflow
+  observation and clears that state when the selected payload changes.
+
+### Development
+
+- The Flutter example now requires Dart `^3.13.7`. The repository pins
+  Flutter 3.47.8. The plugin keeps its existing SDK lower bounds.
+
 ## 0.9.2 — 2026-09-14
 
 ### Added
@@ -25,16 +73,6 @@ driver draws the drafted summary from (see `RELEASING.md`).
 - Android Gradle version discovery is anchored at the Barnard repository root,
   so an included build derives its version from the release tag even when
   Gradle is invoked from a consumer checkout.
-
-## Unreleased
-
-### Breaking
-
-- **B005 structural errors now name `maxRelayHops` at envelope offset `A+15`**
-  (`A = 74 + 33n`), matching specs 122 and 134. Swift: before `BarnardB005StructureError.eventCodeHashTlvType`, after `BarnardB005StructureError.maxRelayHops`; Kotlin: before `BarnardB005StructureError.EVENT_CODE_HASH_TLV_TYPE`, after `BarnardB005StructureError.MAX_RELAY_HOPS`.
-  Consumers with exhaustive Swift `switch` or Kotlin `when` branches must rename
-  the old case to the corresponding new case; no deprecated alias is provided.
-  Rejection behavior is unchanged: this byte must still be exactly `0x02`.
 
 ## 0.9.1 — 2026-09-10
 
