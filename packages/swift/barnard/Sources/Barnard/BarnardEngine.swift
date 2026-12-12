@@ -267,6 +267,22 @@ public struct BarnardDebugEvent {
   public let data: [String: Any]?
 }
 
+/// A B002 response dispatched locally to CoreBluetooth.
+public struct BarnardB002ReadResponse {
+  /// Full B002 value for this request, including the format-version byte.
+  public let payload: Data
+  public let formatVersion: UInt8
+  /// Time used to select the payload for this request.
+  public let generatedAt: Date
+  public let generationEnin: UInt32
+  /// Zero for an initial read, positive for a continuation.
+  public let offset: Int
+  /// Bytes handed to CoreBluetooth after applying the offset.
+  public let responseValue: Data
+  /// Time sampled after handing the response to CoreBluetooth.
+  public let dispatchedAt: Date
+}
+
 /// Barnard v2 BLE engine — Flutter-free, Swift-first port of
 /// `BarnardBleController` (the Flutter plugin's native controller). Same
 /// GATT service (fixed UUID), same v2 wire behavior:
@@ -469,6 +485,12 @@ public final class BarnardEngine: NSObject {
   /// Called on the main queue with the same event stream the Flutter plugin
   /// exposes on the `barnard/debugEvents` channel.
   public var onDebugEvent: ((BarnardDebugEvent) -> Void)?
+
+  /// Called synchronously on the main queue after a successful B002 response
+  /// is handed to CoreBluetooth. This observes local dispatch only.
+  /// Set on the main queue to opt in, or set to nil to detach. Defaults to nil.
+  /// The event contains the raw rotating identifier.
+  public var onB002ReadResponse: ((BarnardB002ReadResponse) -> Void)?
 
   // MARK: - Initialization
 
@@ -1828,20 +1850,72 @@ public final class BarnardEngine: NSObject {
     debugName: String,
     debugData: [String: Any] = [:]
   ) {
-    guard request.offset <= value.count else {
-      peripheral.respond(to: request, withResult: .invalidOffset)
+    respondRead(
+      offset: request.offset,
+      value: value,
+      debugName: debugName,
+      debugData: debugData,
+      respond: { value, result in
+        if let value { request.value = value }
+        peripheral.respond(to: request, withResult: result)
+      }
+    )
+  }
+
+  private func respondRead(
+    offset: Int,
+    value: Data,
+    debugName: String,
+    debugData: [String: Any],
+    respond: (Data?, CBATTError.Code) -> Void,
+    didDispatch: (Data) -> Void = { _ in }
+  ) {
+    guard (0...value.count).contains(offset) else {
+      respond(nil, .invalidOffset)
       emitDebug(level: "warn", name: "\(debugName)_invalid_offset", data: [
-        "offset": request.offset,
+        "offset": offset,
         "bytes": value.count,
       ])
       return
     }
-    request.value = value.subdata(in: request.offset..<value.count)
-    peripheral.respond(to: request, withResult: .success)
+    let responseValue = value.subdata(in: offset..<value.count)
+    respond(responseValue, .success)
+    didDispatch(responseValue)
     var data = debugData
     data["bytes"] = value.count
-    data["offset"] = request.offset
+    data["offset"] = offset
     emitDebug(level: "trace", name: debugName, data: data)
+  }
+
+  // The delegate supplies the CoreBluetooth response operation. The injected
+  // clock also lets tests advance time across a rotation during that operation.
+  internal func processB002Read(
+    offset: Int,
+    now: () -> Date = Date.init,
+    respond: (Data?, CBATTError.Code) -> Void
+  ) {
+    let generatedAt = now()
+    let enin = currentEnin(generatedAt)
+    let payload = rpid.currentPayload(formatVersion: formatVersion, enin: enin)
+    respondRead(
+      offset: offset,
+      value: payload,
+      debugName: "gatt_respond_rpid",
+      debugData: ["formatVersion": Int(formatVersion)],
+      respond: respond,
+      didDispatch: { responseValue in
+        guard let handler = onB002ReadResponse else { return }
+        handler(BarnardB002ReadResponse(
+          payload: payload,
+          formatVersion: payload[payload.startIndex],
+          generatedAt: generatedAt,
+          generationEnin: enin,
+          offset: offset,
+          responseValue: responseValue,
+          dispatchedAt: now()
+        ))
+      }
+    )
   }
 
   private func isUsableRssi(_ rssi: Int) -> Bool {
@@ -2171,14 +2245,10 @@ extension BarnardEngine: CBPeripheralManagerDelegate {
   public func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
     switch request.characteristic.uuid {
     case rpidCharacteristicUUID:
-      let payload = currentPayload(now: Date())
-      respondRead(
-        peripheral,
-        request: request,
-        value: payload,
-        debugName: "gatt_respond_rpid",
-        debugData: ["formatVersion": Int(formatVersion)]
-      )
+      processB002Read(offset: request.offset) { value, result in
+        if let value { request.value = value }
+        peripheral.respond(to: request, withResult: result)
+      }
 
     case displayIdCharacteristicUUID:
       guard shouldServeGattDisplayId() else {
