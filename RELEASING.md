@@ -10,9 +10,6 @@ After the release commit is merged into `main`, create and push the release tag:
 git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 
-The first `v0.1.0` tag will be cut by the project lead after the root Swift
-package manifest is merged.
-
 ## GitHub release notes
 
 Two layers, split deliberately so no API key or paid inference dependency is
