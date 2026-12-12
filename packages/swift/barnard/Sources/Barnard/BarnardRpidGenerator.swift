@@ -125,6 +125,10 @@ final class BarnardRpidGenerator {
       eninSeconds: eninSeconds,
       beaconChain: beaconChain
     )
+    return currentPayload(formatVersion: formatVersion, enin: enin)
+  }
+
+  func currentPayload(formatVersion: UInt8, enin: UInt32) -> Data {
     let tek = currentTek
     let tekHash = tek.hashValue
 
