@@ -1697,10 +1697,16 @@ public final class BarnardEngine: NSObject {
 
   private func processEventInfoEnvelopeV2(peripheralId id: UUID, container: Data, receivedAtUnixSeconds: Int64) {
     let bytes = [UInt8](container)
-    // Spec 122 uses the event's fixed-length clock, without local interval clamps.
-    // Only verify can authenticate the scheduling fields and issue a receipt.
+    // Use the untrusted mode only to select a clock. Only verify can issue a receipt.
     let currentEnin = BarnardB005EnvelopeV2.schedulingFields(container: bytes).flatMap { fields -> Int64? in
       guard receivedAtUnixSeconds >= 0 else { return nil }
+      if fields.hasDelegationCertificate {
+        // The delegate signs the envelope interval. Keep both windows on the receiver's clock.
+        return BarnardCoreCrypto.calculateEninIfRepresentable(
+          unixSeconds: receivedAtUnixSeconds, mode: eninMode.coreValue,
+          eninSeconds: Int64(eninSeconds), beaconChain: beaconChain.coreValue
+        ).map { Int64($0) }
+      }
       return receivedAtUnixSeconds / Int64(fields.eninSeconds)
     }
     let verified = BarnardB005EnvelopeV2.verify(

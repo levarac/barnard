@@ -25,10 +25,11 @@ final class BarnardEngineB005EnvelopeV2Tests: XCTestCase {
     value: Data,
     b004EventCodeHash: Data = Data(),
     receivedAtUnixSeconds: Int64,
-    receiverSeconds: Int = 300
+    receiverSeconds: Int = 300,
+    receiverMode: BarnardEninMode = .fixedLength
   ) -> [BarnardEvent] {
     let engine = BarnardEngine()
-    engine.configure(eninSeconds: receiverSeconds)
+    engine.configure(eninMode: receiverMode, eninSeconds: receiverSeconds)
     var events: [BarnardEvent] = []
     engine.onEvent = { events.append($0) }
     engine.processEventInfoValue(
@@ -87,6 +88,42 @@ final class BarnardEngineB005EnvelopeV2Tests: XCTestCase {
     let event = try receive(signed: 600, receiver: 300, at: 60_600)
     XCTAssertEqual(event.receiverState, .RADIO_SELF_VERIFIED)
     XCTAssertEqual(event.verifiedEnvelope?.eninSeconds, 600)
+  }
+
+  func testAuthorityDirectRadioStartIsInclusive() throws {
+    for (seconds, receiver) in [(300, 600), (600, 300), (10, 300)] {
+      let start = Int64(100 * seconds)
+      XCTAssertEqual(try receive(signed: seconds, receiver: receiver, at: start - 1).receiverState, .UNVERIFIED)
+      XCTAssertEqual(try receive(signed: seconds, receiver: receiver, at: start).receiverState, .RADIO_SELF_VERIFIED)
+    }
+  }
+
+  func testAuthorityDirectRadioRejectsNegativeReceiveTime() throws {
+    let event = try receive(signed: 600, receiver: 300, at: -1)
+    XCTAssertEqual(event.receiverState, .UNVERIFIED)
+    XCTAssertNil(event.verifiedEnvelope)
+  }
+
+  func testDelegateRadioUsesReceiverIntervalForBothWindows() throws {
+    // Vector 2 signs 300 seconds. Its certificate spans ENINs 5,999,990 through 6,000,010.
+    let container = try XCTUnwrap(hexData(try vector("v2_container")))
+    let outside = collectEvents(value: container, receivedAtUnixSeconds: vectorTime, receiverSeconds: 600)
+    let rejected = try XCTUnwrap(envelopeV2Event(outside))
+    XCTAssertEqual(rejected.receiverState, .UNVERIFIED)
+    XCTAssertNil(rejected.verifiedEnvelope)
+
+    // The same 600-second receiver reaches ENIN 6,000,000 at this instant.
+    let inside = collectEvents(value: container, receivedAtUnixSeconds: 6_000_000 * 600, receiverSeconds: 600)
+    let accepted = try XCTUnwrap(envelopeV2Event(inside))
+    XCTAssertEqual(accepted.receiverState, .RADIO_SELF_VERIFIED)
+    XCTAssertEqual(accepted.verifiedEnvelope?.signerRole, .delegate)
+  }
+
+  func testDelegateRadioUsesReceiverBeaconSlotAtReceipt() throws {
+    let container = try XCTUnwrap(hexData(try vector("v2_container")))
+    let slotTime: Int64 = 1_606_824_023 + 6_000_000 * 12
+    let events = collectEvents(value: container, receivedAtUnixSeconds: slotTime, receiverMode: .beaconSlot)
+    XCTAssertEqual(try XCTUnwrap(envelopeV2Event(events)).receiverState, .RADIO_SELF_VERIFIED)
   }
 
   func testSignedRadioExpiryIsExclusive() throws {
