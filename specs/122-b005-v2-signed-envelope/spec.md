@@ -199,7 +199,7 @@ Steps 1–7 require no network and produce the `authenticated` tier. Step 8 is t
 
 For a radio read, the receiver MUST compute `currentEnin = floor(receivedUnixSeconds / eninSeconds)`
 in fixed-length mode using the envelope's nonzero interval from step 2. The
-receiver's own interval and mode must not affect the envelope or certificate
+receiver's own interval and mode MUST NOT affect the envelope or certificate
 window. The interval is untrusted until verification succeeds. For example, at
 Unix second 60,600 a window `[100, 102)` has expired with 300-second intervals
 (ENIN 202) and is still valid with 600-second intervals (ENIN 101). This
