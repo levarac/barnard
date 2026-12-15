@@ -404,8 +404,9 @@ interval to an authority-signed value is future protocol work.
 
 A **compromised or stolen delegate device** can sign arbitrary display names under
 the certified `eventId`. A receiver checks the inclusive certificate bounds on its
-own clock. Step 7 still binds the open code to that event. Draft 0007 provides no
-revocation. Authorities SHOULD issue certificates with the shortest practical
+own clock. Step 7's open-code binding still pins `eventCodeHash` to the `eventId`,
+so a compromised delegate cannot change *which* event it speaks for — only what
+name it displays for that event. Draft 0007 provides no revocation. Authorities SHOULD issue certificates with the shortest practical
 ENIN window, but a short window cannot correct a clock mismatch.
 
 ## Long reads and ENIN rollover
