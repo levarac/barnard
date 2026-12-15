@@ -1665,10 +1665,10 @@ public final class BarnardEngine: NSObject {
     peripheralId id: UUID,
     value: Data,
     b004EventCodeHash: Data,
-    currentEnin: Int64
+    receivedAtUnixSeconds: Int64
   ) {
     if value.first == BarnardB005EnvelopeV2.formatVersion {
-      processEventInfoEnvelopeV2(peripheralId: id, container: value, currentEnin: currentEnin)
+      processEventInfoEnvelopeV2(peripheralId: id, container: value, receivedAtUnixSeconds: receivedAtUnixSeconds)
       return
     }
 
@@ -1695,9 +1695,16 @@ public final class BarnardEngine: NSObject {
     }
   }
 
-  private func processEventInfoEnvelopeV2(peripheralId id: UUID, container: Data, currentEnin: Int64) {
+  private func processEventInfoEnvelopeV2(peripheralId id: UUID, container: Data, receivedAtUnixSeconds: Int64) {
+    let bytes = [UInt8](container)
+    // Spec 122 uses the event's fixed-length clock, without local interval clamps.
+    // Only verify can authenticate the scheduling fields and issue a receipt.
+    let currentEnin = BarnardB005EnvelopeV2.schedulingFields(container: bytes).flatMap { fields -> Int64? in
+      guard receivedAtUnixSeconds >= 0 else { return nil }
+      return receivedAtUnixSeconds / Int64(fields.eninSeconds)
+    }
     let verified = BarnardB005EnvelopeV2.verify(
-      container: [UInt8](container),
+      container: bytes,
       currentEnin: currentEnin,
       nameValidator: BarnardB005NativeDisplayNameNormalizer()
     )
@@ -1740,7 +1747,7 @@ public final class BarnardEngine: NSObject {
     // arriving moments later could not suppress it. Decisions run in
     // `advanceParticipantRelay`, which the host calls at its scheduled wake-up
     // and which the B005 read path calls before answering.
-    _ = relay.observe(container: [UInt8](container), peerHandle: relayPeerHandle(id))
+    _ = relay.observe(container: bytes, peerHandle: relayPeerHandle(id))
   }
 
   /// Observer-local peer handle. Spec 134: never transmitted, never persisted
@@ -2156,7 +2163,7 @@ extension BarnardEngine: CBPeripheralDelegate {
         peripheralId: id,
         value: value,
         b004EventCodeHash: peripheralReadValues[id]?.eventCodeHash ?? Data(),
-        currentEnin: Int64(currentEnin())
+        receivedAtUnixSeconds: Int64(Date().timeIntervalSince1970)
       )
       finishConnection(peripheral)
     case eventCodeHashCharacteristicUUID:

@@ -197,6 +197,17 @@ Both are required; neither substitutes for the other.
 
 Steps 1–7 require no network and produce the `authenticated` tier. Step 8 is the online upgrade.
 
+For a radio read, the receiver MUST compute `currentEnin = floor(receivedUnixSeconds / eninSeconds)`
+in fixed-length mode using the envelope's nonzero interval from step 2. The
+receiver's own interval and mode must not affect the envelope or certificate
+window. The interval is untrusted until verification succeeds. For example, at
+Unix second 60,600 a window `[100, 102)` has expired with 300-second intervals
+(ENIN 202) and is still valid with 600-second intervals (ENIN 101). This
+clarifies the receive clock only. The wire format and verifier inputs are unchanged.
+
+The iOS radio path uses this rule. The Android radio path still uses its local
+interval and is tracked in [issue #236](https://github.com/levarac/barnard/issues/236).
+
 1. **Container.** `formatVersion == 0x03`; total ≤ 512; `signedEnvelopeLength` ends exactly at the
    container boundary; `relayHopCount <= 2`.
 2. **Structure.** `envelopeVersion == 0x01`; `n` in `1..8`; each authority key a valid compressed
