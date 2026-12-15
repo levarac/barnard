@@ -186,7 +186,7 @@ public struct BarnardB005UnsignedEnvelope {
   }
 }
 
-/// The four scheduling fields a B005 v2 container carries, read after **structure validation
+/// Scheduling fields from a B005 v2 container, read after **structure validation
 /// only**: no signature check, no key recovery, no registry read, and no current ENIN.
 ///
 /// **Trust boundary, in one sentence: a window a host acts on comes only from a verified
@@ -210,12 +210,15 @@ public struct BarnardB005SchedulingFields {
   /// Exclusive end of the half-open relay window, as on `BarnardB005VerifiedEnvelope`.
   public let relayExpiresAtEnin: Int64
   public let eninSeconds: UInt16
+  /// Untrusted until verified. Use only to select the radio clock, never as a signer role.
+  package let hasDelegationCertificate: Bool
 
-  internal init(validFromEnin: Int64, validThroughEnin: Int64, relayExpiresAtEnin: Int64, eninSeconds: UInt16) {
+  internal init(validFromEnin: Int64, validThroughEnin: Int64, relayExpiresAtEnin: Int64, eninSeconds: UInt16, hasDelegationCertificate: Bool) {
     self.validFromEnin = validFromEnin
     self.validThroughEnin = validThroughEnin
     self.relayExpiresAtEnin = relayExpiresAtEnin
     self.eninSeconds = eninSeconds
+    self.hasDelegationCertificate = hasDelegationCertificate
   }
 }
 
@@ -325,13 +328,18 @@ public enum BarnardB005EnvelopeV2 {
     guard envelope[a + 15] == 2 else { return .maxRelayHops }
     let nameLength = Int(envelope[a + 24])
     guard (1...64).contains(nameLength) else { return .displayNameLength }
-    let certLengthOffset = a + 25 + nameLength
+    let certLengthOffset = certificateLengthIndex(envelope, a)
     guard certLengthOffset < envelope.count else { return .fieldLayout }
     let certLength = Int(envelope[certLengthOffset])
     guard 165 + 33 * n + nameLength + certLength == envelope.count else { return .fieldLayout }
     return nil
   }
-  /// Reads the four scheduling fields at the offsets spec 122 fixes, from an envelope body that
+
+  private static func certificateLengthIndex(_ envelope: [UInt8], _ a: Int) -> Int {
+    a + 25 + Int(envelope[a + 24])
+  }
+
+  /// Reads the scheduling fields at the offsets spec 122 fixes, from an envelope body that
   /// has already passed `validateStructure`. `a` is the post-key-set base offset,
   /// `74 + 33 * n`.
   ///
@@ -343,12 +351,13 @@ public enum BarnardB005EnvelopeV2 {
       validFromEnin: Int64(read32(envelope, a + 3)),
       validThroughEnin: Int64(read32(envelope, a + 7)),
       relayExpiresAtEnin: Int64(read32(envelope, a + 11)),
-      eninSeconds: read16(envelope, a + 1))
+      eninSeconds: read16(envelope, a + 1),
+      hasDelegationCertificate: envelope[certificateLengthIndex(envelope, a)] != 0)
   }
 
   /// Structure-only scheduling accessor: the window a container claims, before any signature,
   /// key recovery, registry read or clock. Returns nil when `validateStructure` rejects the
-  /// container, so a caller receives four fields or none -- never a partial read of a malformed
+  /// container, so a caller receives all fields or none -- never a partial read of a malformed
   /// container.
   ///
   /// **The values are untrusted.** See `BarnardB005SchedulingFields` for the trust boundary:
@@ -514,8 +523,7 @@ public enum BarnardB005EnvelopeV2 {
     let eninSeconds = scheduling.eninSeconds
     let validFrom = scheduling.validFromEnin, validThrough = scheduling.validThroughEnin, expires = scheduling.relayExpiresAtEnin
     let codeHash = Array(envelope[(a + 16)..<(a + 24)])
-    let nameLength = Int(envelope[a + 24])
-    let nameStart = a + 25, certLengthOffset = nameStart + nameLength
+    let nameStart = a + 25, certLengthOffset = certificateLengthIndex(envelope, a)
     let certLength = Int(envelope[certLengthOffset])
     let nameBytes = Array(envelope[nameStart..<certLengthOffset])
     guard let name = strictDisplayName(nameBytes, nameValidator: nameValidator) else { return nil }

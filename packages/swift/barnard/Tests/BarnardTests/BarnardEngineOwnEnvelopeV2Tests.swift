@@ -217,7 +217,7 @@ final class BarnardEngineOwnEnvelopeV2Tests: XCTestCase {
       peripheralId: UUID(uuidString: "00000000-0000-0000-0000-0000000000AA")!,
       value: try vectorContainer(),
       b004EventCodeHash: Data(),
-      currentEnin: vectorEnin
+      receivedAtUnixSeconds: vectorEnin * 300
     )
     // Run the epoch decision, then let the <=15 s contention delay elapse.
     engine.advanceParticipantRelay()
@@ -268,7 +268,7 @@ final class BarnardEngineOwnEnvelopeV2Tests: XCTestCase {
       peripheralId: UUID(uuidString: "00000000-0000-0000-0000-0000000000AA")!,
       value: try vectorContainer(),
       b004EventCodeHash: Data(),
-      currentEnin: vectorEnin
+      receivedAtUnixSeconds: vectorEnin * 300
     )
     engine.advanceParticipantRelay()
     clock.now += 15_001
@@ -292,7 +292,7 @@ final class BarnardEngineOwnEnvelopeV2Tests: XCTestCase {
       peripheralId: UUID(uuidString: "00000000-0000-0000-0000-0000000000BB")!,
       value: served,
       b004EventCodeHash: Data(),
-      currentEnin: vectorEnin
+      receivedAtUnixSeconds: vectorEnin * 300
     )
 
     var received: BarnardEventInfoEnvelopeV2Event?

@@ -197,6 +197,26 @@ Both are required; neither substitutes for the other.
 
 Steps 1–7 require no network and produce the `authenticated` tier. Step 8 is the online upgrade.
 
+For a radio read, the receiver MUST use the time of receipt and select the clock
+by `certLength`. The mode and interval are untrusted until the signer and
+signature checks in steps 6 and 7 succeed.
+
+- **Authority-direct** (`certLength == 0`). The receiver MUST compute
+  `currentEnin = floor(receivedUnixSeconds / eninSeconds)` using the envelope's
+  nonzero interval in fixed-length mode. It MUST NOT apply its own interval or
+  mode to this check. At Unix second 60,600 the window `[100, 102)` has expired
+  with 300-second intervals (ENIN 202) and is valid with 600-second intervals (ENIN 101).
+- **Delegate** (`certLength > 0`). The receiver MUST use its configured ENIN mode
+  and clock parameters at receipt for both the certificate and envelope windows.
+  It MUST NOT use the envelope's interval to evaluate either window. The delegate
+  signs that interval. The authority signs ENIN bounds in `DelegationCertV1`
+  without specifying the interval.
+
+The iOS authority-direct radio read uses the envelope interval. The iOS relay path
+and Android radio read still use the receiver's clock for authority-direct envelopes
+([issue #236](https://github.com/levarac/barnard/issues/236)). The wire format and
+verifier inputs are unchanged.
+
 1. **Container.** `formatVersion == 0x03`; total ≤ 512; `signedEnvelopeLength` ends exactly at the
    container boundary; `relayHopCount <= 2`.
 2. **Structure.** `envelopeVersion == 0x01`; `n` in `1..8`; each authority key a valid compressed
@@ -376,12 +396,18 @@ exists because unbacked assurance has had to be withdrawn from a consumer produc
   unauthenticated by construction. The two-hop limit is delivery control for conforming
   implementations, not a security boundary; an attacker resets it freely.
 
-One residual deserves naming because delegate mode introduces it. A **compromised or stolen delegate
-device** can sign arbitrary display names under a genuine `eventId` until its certificate's
-`eninEnd`. Draft 0007 provides no revocation and names short windows as the mitigation. Step 7's
-open-code binding still pins `eventCodeHash` to the `eventId`, so a compromised delegate cannot
-change *which* event it speaks for — only what name it displays for that event. Authorities SHOULD
-therefore issue certificates with the shortest practical ENIN window.
+**Delegate clock agreement.** If the receiver and the authority use different ENIN
+clocks, the receiver can accept a delegate outside the intended time window or
+reject it inside that window. Step 8 checks containment in the event's validity
+window. It cannot establish the clock for a shorter delegation. Binding the
+interval to an authority-signed value is future protocol work.
+
+A **compromised or stolen delegate device** can sign arbitrary display names under
+the certified `eventId`. A receiver checks the inclusive certificate bounds on its
+own clock. Step 7's open-code binding still pins `eventCodeHash` to the `eventId`,
+so a compromised delegate cannot change *which* event it speaks for — only what
+name it displays for that event. Draft 0007 provides no revocation. Authorities SHOULD issue certificates with the shortest practical
+ENIN window, but a short window cannot correct a clock mismatch.
 
 ## Long reads and ENIN rollover
 
@@ -540,10 +566,11 @@ text** rather than in this specification; those are noted as such and corrected 
    hop byte lives in the delivery container, never in the envelope. What relays copy byte-for-byte
    is the `signedEnvelope` range; the container is rebuilt with the incremented hop. An explicit
    bullet records that the count is unauthenticated and is delivery control, not a boundary.
-8. **Certificate validity and event validity must not be conflated.** **Folded in.** They are
-   separate fields checked separately: `cert.eninStart`/`eninEnd` bound the delegate's authority,
-   `validFromEnin`/`validThroughEnin` bound the event definition. A "happening now" judgement uses
-   the event window; the certificate window alone MUST NOT be read as the event being live.
+8. **Certificate validity and event validity must not be conflated.** **Folded in.**
+   `cert.eninStart` and `cert.eninEnd` bound delegation in ENINs on the receiver's
+   clock. Step 7 checks the envelope window separately. Step 8 checks that
+   `validFromEnin` through `validThroughEnin` fit inside the registered event's
+   Unix-second bounds. The certificate window alone MUST NOT be read as the event being live.
 9. **Reusing the `anchor` delegation for the #82 census.** **Rejected as out of scope here.**
    Census authority lives in `specs/123-128-adoption-credential-census` and issue #82, and Draft
    0007 assigns `anchor` alone for v1. This specification neither grants nor implies census
