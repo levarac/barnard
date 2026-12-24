@@ -625,7 +625,7 @@ signature = ECDSA-secp256k1(sigDigest) by the cert's delegatePublicKey, low-S, c
 
 Domain separation follows parallax's convention (colon-separated, NUL-terminated).
 `authoritySignerIndex` bounds cert-verification cost to one recovery instead of `n`, which matters
-because CLAUDE.md records barnard's BigInteger secp256k1 math as ~9x slower at `-Onone`.
+because AGENTS.md records barnard's BigInteger secp256k1 math as ~9x slower at `-Onone`.
 
 `joinMode` is carried because it gates the free binding in a.4 step 5b, and because beid's shipped
 v1.0 rule already refuses to join anything that is not `joinMode = open`. An `unspecified`
