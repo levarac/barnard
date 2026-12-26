@@ -32,13 +32,18 @@ public struct BarnardB005NativeRecoverer: BarnardB005PublicKeyRecovering {
   }
 }
 
-/// A plain struct with an `internal` initializer -- not `public` -- so a consumer outside this
-/// module cannot construct one (in particular, cannot fabricate `receiverState =
-/// .REGISTRY_VERIFIED` directly). The only way to obtain one is `BarnardB005EnvelopeV2.verify`,
-/// which always produces `.UNVERIFIED` or `.RADIO_SELF_VERIFIED`. This SDK never assigns
-/// `.REGISTRY_VERIFIED`: doing so is the responsibility of the component that performed the
-/// authenticated registry read (the host app), per spec 122's receiver policy; tracked as
-/// beid#367 / dispatch#11 (P4).
+/// The mode authenticated by the envelope signature.
+public enum BarnardB005SignerRole: String {
+  case authorityDirect = "authority-direct"
+  case delegate
+}
+
+/// A verified envelope constructed by the SDK. Its initializer is internal, so
+/// callers outside the module cannot construct an envelope that claims
+/// `.REGISTRY_VERIFIED`. `BarnardB005EnvelopeV2.verify` is the SDK entry point
+/// that produces this type. It returns `.RADIO_SELF_VERIFIED` on success and
+/// `nil` on failure. Under spec 122, the host assigns `.REGISTRY_VERIFIED`
+/// to its own state after an authenticated registry read.
 public struct BarnardB005VerifiedEnvelope {
   public let receiverState: BarnardB005ReceiverState
   public let relayHopCount: UInt8
@@ -72,11 +77,15 @@ public struct BarnardB005VerifiedEnvelope {
   public let relayExpiresAtEnin: Int64
   public let eninSeconds: UInt16
   public let signedEnvelope: [UInt8]
+  /// Public key authenticated by the envelope signature.
+  public let signerPublicKey: [UInt8]
+  /// Whether the authenticated signature used authority-direct or delegate mode.
+  public let signerRole: BarnardB005SignerRole
 
   /// This SDK never assigns `.REGISTRY_VERIFIED`: doing so is the responsibility of the
   /// component that performed the authenticated registry read (the host app), per spec 122's
   /// receiver policy; tracked as beid#367 / dispatch#11 (P4).
-  internal init(receiverState: BarnardB005ReceiverState, relayHopCount: UInt8, eventId: [UInt8], keySetDigest: [UInt8], joinMode: UInt8, eventCodeHash: [UInt8], eventDisplayName: String, validFromEnin: Int64, validThroughEnin: Int64, relayExpiresAtEnin: Int64, eninSeconds: UInt16, signedEnvelope: [UInt8]) {
+  internal init(receiverState: BarnardB005ReceiverState, relayHopCount: UInt8, eventId: [UInt8], keySetDigest: [UInt8], joinMode: UInt8, eventCodeHash: [UInt8], eventDisplayName: String, validFromEnin: Int64, validThroughEnin: Int64, relayExpiresAtEnin: Int64, eninSeconds: UInt16, signedEnvelope: [UInt8], signerPublicKey: [UInt8], signerRole: BarnardB005SignerRole) {
     self.receiverState = receiverState
     self.relayHopCount = relayHopCount
     self.eventId = eventId
@@ -89,6 +98,8 @@ public struct BarnardB005VerifiedEnvelope {
     self.relayExpiresAtEnin = relayExpiresAtEnin
     self.eninSeconds = eninSeconds
     self.signedEnvelope = signedEnvelope
+    self.signerPublicKey = signerPublicKey
+    self.signerRole = signerRole
   }
 
 }
@@ -175,7 +186,7 @@ public struct BarnardB005UnsignedEnvelope {
   }
 }
 
-/// The four scheduling fields a B005 v2 container carries, read after **structure validation
+/// Scheduling fields from a B005 v2 container, read after **structure validation
 /// only**: no signature check, no key recovery, no registry read, and no current ENIN.
 ///
 /// **Trust boundary, in one sentence: a window a host acts on comes only from a verified
@@ -199,12 +210,15 @@ public struct BarnardB005SchedulingFields {
   /// Exclusive end of the half-open relay window, as on `BarnardB005VerifiedEnvelope`.
   public let relayExpiresAtEnin: Int64
   public let eninSeconds: UInt16
+  /// Untrusted until verified. Use only to select the radio clock, never as a signer role.
+  package let hasDelegationCertificate: Bool
 
-  internal init(validFromEnin: Int64, validThroughEnin: Int64, relayExpiresAtEnin: Int64, eninSeconds: UInt16) {
+  internal init(validFromEnin: Int64, validThroughEnin: Int64, relayExpiresAtEnin: Int64, eninSeconds: UInt16, hasDelegationCertificate: Bool) {
     self.validFromEnin = validFromEnin
     self.validThroughEnin = validThroughEnin
     self.relayExpiresAtEnin = relayExpiresAtEnin
     self.eninSeconds = eninSeconds
+    self.hasDelegationCertificate = hasDelegationCertificate
   }
 }
 
@@ -286,6 +300,7 @@ public enum BarnardB005StructureError: Equatable {
 public enum BarnardB005EnvelopeV2 {
   public static let formatVersion: UInt8 = 3
   public static let envelopeVersion: UInt8 = 1
+  public static let maxRelayWindowEnins: Int64 = 12
 
   /// Clock-independent structural validation of a container, shared by
   /// `verify` and by any caller that must judge a container's shape without a
@@ -313,13 +328,18 @@ public enum BarnardB005EnvelopeV2 {
     guard envelope[a + 15] == 2 else { return .maxRelayHops }
     let nameLength = Int(envelope[a + 24])
     guard (1...64).contains(nameLength) else { return .displayNameLength }
-    let certLengthOffset = a + 25 + nameLength
+    let certLengthOffset = certificateLengthIndex(envelope, a)
     guard certLengthOffset < envelope.count else { return .fieldLayout }
     let certLength = Int(envelope[certLengthOffset])
     guard 165 + 33 * n + nameLength + certLength == envelope.count else { return .fieldLayout }
     return nil
   }
-  /// Reads the four scheduling fields at the offsets spec 122 fixes, from an envelope body that
+
+  private static func certificateLengthIndex(_ envelope: [UInt8], _ a: Int) -> Int {
+    a + 25 + Int(envelope[a + 24])
+  }
+
+  /// Reads the scheduling fields at the offsets spec 122 fixes, from an envelope body that
   /// has already passed `validateStructure`. `a` is the post-key-set base offset,
   /// `74 + 33 * n`.
   ///
@@ -331,12 +351,13 @@ public enum BarnardB005EnvelopeV2 {
       validFromEnin: Int64(read32(envelope, a + 3)),
       validThroughEnin: Int64(read32(envelope, a + 7)),
       relayExpiresAtEnin: Int64(read32(envelope, a + 11)),
-      eninSeconds: read16(envelope, a + 1))
+      eninSeconds: read16(envelope, a + 1),
+      hasDelegationCertificate: envelope[certificateLengthIndex(envelope, a)] != 0)
   }
 
   /// Structure-only scheduling accessor: the window a container claims, before any signature,
   /// key recovery, registry read or clock. Returns nil when `validateStructure` rejects the
-  /// container, so a caller receives four fields or none -- never a partial read of a malformed
+  /// container, so a caller receives all fields or none -- never a partial read of a malformed
   /// container.
   ///
   /// **The values are untrusted.** See `BarnardB005SchedulingFields` for the trust boundary:
@@ -395,7 +416,7 @@ public enum BarnardB005EnvelopeV2 {
     // there for every currentEnin. Refuse it here rather than emit bytes nobody can verify.
     guard fields.validFromEnin < fields.relayExpiresAtEnin,
           fields.relayExpiresAtEnin <= fields.validThroughEnin else { return .failure(.validityWindow) }
-    guard UInt64(fields.relayExpiresAtEnin) - UInt64(fields.validFromEnin) <= 12 else { return .failure(.relayLifetime) }
+    guard UInt64(fields.relayExpiresAtEnin) - UInt64(fields.validFromEnin) <= UInt64(maxRelayWindowEnins) else { return .failure(.relayLifetime) }
 
     let nameBytes = Array(fields.eventDisplayName.utf8)
     guard (1...64).contains(nameBytes.count) else { return .failure(.displayNameLength) }
@@ -502,13 +523,12 @@ public enum BarnardB005EnvelopeV2 {
     let eninSeconds = scheduling.eninSeconds
     let validFrom = scheduling.validFromEnin, validThrough = scheduling.validThroughEnin, expires = scheduling.relayExpiresAtEnin
     let codeHash = Array(envelope[(a + 16)..<(a + 24)])
-    let nameLength = Int(envelope[a + 24])
-    let nameStart = a + 25, certLengthOffset = nameStart + nameLength
+    let nameStart = a + 25, certLengthOffset = certificateLengthIndex(envelope, a)
     let certLength = Int(envelope[certLengthOffset])
     let nameBytes = Array(envelope[nameStart..<certLengthOffset])
     guard let name = strictDisplayName(nameBytes, nameValidator: nameValidator) else { return nil }
     guard let ksDigest = keySetDigest(keys), let eventId = computeEventId(registrar: registrar, anchorOperator: anchor, nonce: nonce, keySetDigest: ksDigest) else { return nil }
-    guard validFrom <= now, now < expires, expires <= validThrough, expires >= validFrom, expires - validFrom <= 12 else { return nil }
+    guard validFrom <= now, now < expires, expires <= validThrough, expires >= validFrom, expires - validFrom <= maxRelayWindowEnins else { return nil }
     if joinMode == 0 {
       guard codeHash == openEventCodeHash(eventId: eventId) else { return nil }
     }
@@ -540,8 +560,9 @@ public enum BarnardB005EnvelopeV2 {
       // identical point up to n times. Recover once and test set membership on the result.
       signatureKey = recoverMember(signature, digest: digest, keys: keys, recoverer: recoverer)
     }
-    guard signatureKey != nil else { return nil }
-    return BarnardB005VerifiedEnvelope(receiverState: .RADIO_SELF_VERIFIED, relayHopCount: container[1], eventId: eventId, keySetDigest: ksDigest, joinMode: joinMode, eventCodeHash: codeHash, eventDisplayName: name, validFromEnin: validFrom, validThroughEnin: validThrough, relayExpiresAtEnin: expires, eninSeconds: eninSeconds, signedEnvelope: envelope)
+    guard let signatureKey else { return nil }
+    let signerRole: BarnardB005SignerRole = certLength == 0 ? .authorityDirect : .delegate
+    return BarnardB005VerifiedEnvelope(receiverState: .RADIO_SELF_VERIFIED, relayHopCount: container[1], eventId: eventId, keySetDigest: ksDigest, joinMode: joinMode, eventCodeHash: codeHash, eventDisplayName: name, validFromEnin: validFrom, validThroughEnin: validThrough, relayExpiresAtEnin: expires, eninSeconds: eninSeconds, signedEnvelope: envelope, signerPublicKey: signatureKey, signerRole: signerRole)
   }
 
   /// Pure comparison of a `.RADIO_SELF_VERIFIED` envelope against a registered
@@ -586,33 +607,32 @@ public enum BarnardB005EnvelopeV2 {
   /// `.VALIDITY_WINDOW` mismatch before any of this arithmetic runs, so every input to it stays
   /// non-negative and the conversion never negates `Int64.min` (which traps in Swift).
   public static func registryAgreement(_ verified: BarnardB005VerifiedEnvelope, definition: BarnardEventDefinitionV1) -> BarnardRegistryAgreement {
-    let eninPerSecond = Int64(verified.eninSeconds)
-    let validFrom = definition.validFromUnixSeconds
-    let validUntil = definition.validUntilUnixSeconds
-    let windowIsWellFormed = eninPerSecond > 0 && validFrom >= 0 && validUntil >= 0 && validFrom <= validUntil
-    let registryStartEnin: Int64? = windowIsWellFormed ? -floorDiv(-validFrom, eninPerSecond) : nil
-    let registryEndEnin: Int64? = windowIsWellFormed ? {
-      // expectedThrough = floorDiv(validUntil + 1, eninPerSecond) - 1, via the floorMod identity
-      // (see the Kotlin counterpart's comment) so validUntil + 1 is never actually formed.
-      let q = floorDiv(validUntil, eninPerSecond)
-      let r = floorMod(validUntil, eninPerSecond)
-      return r == eninPerSecond - 1 ? q : q - 1
-    }() : nil
     var mismatches: Set<BarnardRegistryMismatchField> = []
     if verified.eventId != definition.eventId { mismatches.insert(.EVENT_ID) }
     if verified.eventCodeHash != definition.eventCodeHash { mismatches.insert(.EVENT_CODE_HASH) }
     if verified.keySetDigest != definition.keySetDigest { mismatches.insert(.KEY_SET_DIGEST) }
     if verified.joinMode != definition.joinMode { mismatches.insert(.JOIN_MODE) }
-    let windowIsContained: Bool
-    if let registryStart = registryStartEnin, let registryEnd = registryEndEnin {
-      windowIsContained = verified.validFromEnin <= verified.validThroughEnin
-        && registryStart <= verified.validFromEnin
-        && verified.validThroughEnin <= registryEnd
-    } else {
-      windowIsContained = false
+    if !registryWindowContains(verified, validFromUnixSeconds: definition.validFromUnixSeconds,
+                               validUntilUnixSeconds: definition.validUntilUnixSeconds) {
+      mismatches.insert(.VALIDITY_WINDOW)
     }
-    if !windowIsContained { mismatches.insert(.VALIDITY_WINDOW) }
     return mismatches.isEmpty ? .agrees : .mismatched(mismatchedFields: mismatches)
+  }
+
+  /// Checks whether an SDK-verified envelope fits an inclusive registry validity window.
+  /// Only complete ENINs within the registry window are eligible.
+  public static func registryWindowContains(
+    _ verified: BarnardB005VerifiedEnvelope, validFromUnixSeconds: Int64, validUntilUnixSeconds: Int64
+  ) -> Bool {
+    let eninSeconds = Int64(verified.eninSeconds)
+    guard eninSeconds > 0, validFromUnixSeconds >= 0, validFromUnixSeconds <= validUntilUnixSeconds,
+          verified.validFromEnin <= verified.validThroughEnin else { return false }
+    let registryStart = -floorDiv(-validFromUnixSeconds, eninSeconds)
+    // Avoid forming validUntilUnixSeconds + 1, which can overflow.
+    let q = floorDiv(validUntilUnixSeconds, eninSeconds)
+    let r = floorMod(validUntilUnixSeconds, eninSeconds)
+    let registryEnd = r == eninSeconds - 1 ? q : q - 1
+    return registryStart <= verified.validFromEnin && verified.validThroughEnin <= registryEnd
   }
 
   /// Floor division for `Int64`, matching Kotlin's `Math.floorDiv`: rounds toward negative

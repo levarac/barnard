@@ -93,7 +93,7 @@ final class BarnardEngineParticipantRelayTests: XCTestCase {
       peripheralId: peerId(peer),
       value: Data(container),
       b004EventCodeHash: Data(),
-      currentEnin: vectorEnin
+      receivedAtUnixSeconds: vectorEnin * 300
     )
   }
 
@@ -236,7 +236,7 @@ final class BarnardEngineParticipantRelayTests: XCTestCase {
     let b004 = try XCTUnwrap(hexBytes("0b9f14789f13968f"))
 
     h.engine.processEventInfoValue(
-      peripheralId: peerId(1), value: Data(payload), b004EventCodeHash: Data(b004), currentEnin: vectorEnin
+      peripheralId: peerId(1), value: Data(payload), b004EventCodeHash: Data(b004), receivedAtUnixSeconds: vectorEnin * 300
     )
     finishContention(h)
 
