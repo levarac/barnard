@@ -10,12 +10,11 @@ import BarnardCore
 /// `CBPeripheral` cannot be constructed in a unit test, so these drive
 /// `BarnardEngine.processEventInfoValue(...)` — the seam the
 /// `didUpdateValueFor` delegate reduces to once the CoreBluetooth plumbing
-/// (connection teardown) is removed. The ENIN is injected for the same
-/// reason the vectors need it: the conformance envelopes sit at ENIN
-/// ~6.0e6, which no wall clock reachable by CI produces.
+/// (connection teardown) is removed. Inject the receipt time so the vectors
+/// always fall at the same point in their signed windows.
 final class BarnardEngineB005EnvelopeV2Tests: XCTestCase {
   /// Inside the vectors' `[validFromEnin, relayExpiresAtEnin)` window.
-  private let vectorEnin: Int64 = 6_000_000
+  private let vectorTime: Int64 = 6_000_000 * 300
 
   /// The handle handed to the seam. Named rather than written out at each
   /// call site so an assertion compares against the value the engine was
@@ -25,16 +24,19 @@ final class BarnardEngineB005EnvelopeV2Tests: XCTestCase {
   private func collectEvents(
     value: Data,
     b004EventCodeHash: Data = Data(),
-    currentEnin: Int64
+    receivedAtUnixSeconds: Int64,
+    receiverSeconds: Int = 300,
+    receiverMode: BarnardEninMode = .fixedLength
   ) -> [BarnardEvent] {
     let engine = BarnardEngine()
+    engine.configure(eninMode: receiverMode, eninSeconds: receiverSeconds)
     var events: [BarnardEvent] = []
     engine.onEvent = { events.append($0) }
     engine.processEventInfoValue(
       peripheralId: seamPeripheralId,
       value: value,
       b004EventCodeHash: b004EventCodeHash,
-      currentEnin: currentEnin
+      receivedAtUnixSeconds: receivedAtUnixSeconds
     )
     return events
   }
@@ -53,7 +55,7 @@ final class BarnardEngineB005EnvelopeV2Tests: XCTestCase {
   func testValidVectorContainerEmitsRadioSelfVerifiedWithByteIdenticalRawContainer() throws {
     for key in ["v1_container", "v2_container"] {
       let container = try XCTUnwrap(hexData(try vector(key)))
-      let events = collectEvents(value: container, currentEnin: vectorEnin)
+      let events = collectEvents(value: container, receivedAtUnixSeconds: vectorTime)
 
       let emitted = try XCTUnwrap(envelopeV2Event(events), "\(key): no v2 envelope event")
       XCTAssertEqual(emitted.receiverState, .RADIO_SELF_VERIFIED, key)
@@ -70,13 +72,76 @@ final class BarnardEngineB005EnvelopeV2Tests: XCTestCase {
     }
   }
 
+  private func receive(signed seconds: Int, receiver: Int, at time: Int64) throws -> BarnardEventInfoEnvelopeV2Event {
+    let hex = try XCTUnwrap(Self.radioWindows["signed_\(seconds)"])
+    let events = collectEvents(value: try XCTUnwrap(hexData(hex)), receivedAtUnixSeconds: time, receiverSeconds: receiver)
+    return try XCTUnwrap(envelopeV2Event(events))
+  }
+
+  func testLongerReceiverIntervalCannotExtendExpiry() throws {
+    let event = try receive(signed: 300, receiver: 600, at: 60_600)
+    XCTAssertEqual(event.receiverState, .UNVERIFIED)
+    XCTAssertNil(event.verifiedEnvelope)
+  }
+
+  func testShorterReceiverIntervalCannotExpireAValidEnvelope() throws {
+    let event = try receive(signed: 600, receiver: 300, at: 60_600)
+    XCTAssertEqual(event.receiverState, .RADIO_SELF_VERIFIED)
+    XCTAssertEqual(event.verifiedEnvelope?.eninSeconds, 600)
+  }
+
+  func testAuthorityDirectRadioStartIsInclusive() throws {
+    for (seconds, receiver) in [(300, 600), (600, 300), (10, 300)] {
+      let start = Int64(100 * seconds)
+      XCTAssertEqual(try receive(signed: seconds, receiver: receiver, at: start - 1).receiverState, .UNVERIFIED)
+      XCTAssertEqual(try receive(signed: seconds, receiver: receiver, at: start).receiverState, .RADIO_SELF_VERIFIED)
+    }
+  }
+
+  func testAuthorityDirectRadioRejectsNegativeReceiveTime() throws {
+    let event = try receive(signed: 600, receiver: 300, at: -1)
+    XCTAssertEqual(event.receiverState, .UNVERIFIED)
+    XCTAssertNil(event.verifiedEnvelope)
+  }
+
+  func testDelegateRadioUsesReceiverIntervalForBothWindows() throws {
+    // Vector 2 signs 300 seconds. Its certificate spans ENINs 5,999,990 through 6,000,010.
+    let container = try XCTUnwrap(hexData(try vector("v2_container")))
+    let outside = collectEvents(value: container, receivedAtUnixSeconds: vectorTime, receiverSeconds: 600)
+    let rejected = try XCTUnwrap(envelopeV2Event(outside))
+    XCTAssertEqual(rejected.receiverState, .UNVERIFIED)
+    XCTAssertNil(rejected.verifiedEnvelope)
+
+    // The same 600-second receiver reaches ENIN 6,000,000 at this instant.
+    let inside = collectEvents(value: container, receivedAtUnixSeconds: 6_000_000 * 600, receiverSeconds: 600)
+    let accepted = try XCTUnwrap(envelopeV2Event(inside))
+    XCTAssertEqual(accepted.receiverState, .RADIO_SELF_VERIFIED)
+    XCTAssertEqual(accepted.verifiedEnvelope?.signerRole, .delegate)
+  }
+
+  func testDelegateRadioUsesReceiverBeaconSlotAtReceipt() throws {
+    let container = try XCTUnwrap(hexData(try vector("v2_container")))
+    let slotTime: Int64 = 1_606_824_023 + 6_000_000 * 12
+    let events = collectEvents(value: container, receivedAtUnixSeconds: slotTime, receiverMode: .beaconSlot)
+    XCTAssertEqual(try XCTUnwrap(envelopeV2Event(events)).receiverState, .RADIO_SELF_VERIFIED)
+  }
+
+  func testSignedRadioExpiryIsExclusive() throws {
+    // The 10-second case also guards against applying the local 12-second minimum.
+    for (seconds, receiver) in [(300, 600), (600, 300), (10, 300)] {
+      let expiry = Int64(102 * seconds)
+      XCTAssertEqual(try receive(signed: seconds, receiver: receiver, at: expiry - 1).receiverState, .RADIO_SELF_VERIFIED)
+      XCTAssertEqual(try receive(signed: seconds, receiver: receiver, at: expiry).receiverState, .UNVERIFIED)
+    }
+  }
+
   func testMutatedSignatureContainerEmitsUnverified() throws {
     var container = try XCTUnwrap(hexData(try vector("v1_container")))
     // Flip a bit in the trailing signature; every other field stays valid.
     let last = container.count - 2
     container[last] ^= 0x01
 
-    let events = collectEvents(value: container, currentEnin: vectorEnin)
+    let events = collectEvents(value: container, receivedAtUnixSeconds: vectorTime)
 
     let emitted = try XCTUnwrap(envelopeV2Event(events), "a failed envelope must still reach the host")
     XCTAssertEqual(emitted.receiverState, .UNVERIFIED)
@@ -95,7 +160,7 @@ final class BarnardEngineB005EnvelopeV2Tests: XCTestCase {
     // the container boundary (spec 122 "Delivery container" table).
     let truncated = container.dropLast(4)
 
-    let events = collectEvents(value: truncated, currentEnin: vectorEnin)
+    let events = collectEvents(value: truncated, receivedAtUnixSeconds: vectorTime)
 
     let emitted = try XCTUnwrap(envelopeV2Event(events), "a malformed container must still reach the host")
     XCTAssertEqual(emitted.receiverState, .UNVERIFIED)
@@ -114,7 +179,7 @@ final class BarnardEngineB005EnvelopeV2Tests: XCTestCase {
     )
     let b004 = try XCTUnwrap(hexData("0b9f14789f13968f"))
 
-    let events = collectEvents(value: payload, b004EventCodeHash: b004, currentEnin: vectorEnin)
+    let events = collectEvents(value: payload, b004EventCodeHash: b004, receivedAtUnixSeconds: vectorTime)
 
     XCTAssertTrue(hasHint(events), "v1 traffic must still emit eventInfoHint")
     XCTAssertNil(envelopeV2Event(events), "v1 traffic must never emit the v2 case")
@@ -139,10 +204,13 @@ final class BarnardEngineB005EnvelopeV2Tests: XCTestCase {
     try XCTUnwrap(Self.vectors[key], "missing vector \(key)")
   }
 
-  private static let vectors: [String: String] = {
+  private static let vectors = loadVectors("b005-envelope-v2.txt")
+  private static let radioWindows = loadVectors("b005-radio-window.txt")
+
+  private static func loadVectors(_ file: String) -> [String: String] {
     var directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     for _ in 0..<20 {
-      let candidate = directory.appendingPathComponent("test-vectors/b005-envelope-v2.txt")
+      let candidate = directory.appendingPathComponent("test-vectors/" + file)
       if let text = try? String(contentsOf: candidate, encoding: .utf8) {
         return Dictionary(uniqueKeysWithValues: text.split(separator: "\n").compactMap { line in
           let s = line.trimmingCharacters(in: .whitespaces)
@@ -153,5 +221,5 @@ final class BarnardEngineB005EnvelopeV2Tests: XCTestCase {
       directory.deleteLastPathComponent()
     }
     return [:]
-  }()
+  }
 }
