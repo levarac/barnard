@@ -1,166 +1,34 @@
-# Agent Instructions
+# AGENTS.md
 
-This repository uses Spec Kit–style spec-driven development.
+This file holds what the code does not show you: rules that nothing enforces, traps that look like something else, and settings that live outside the repository.
 
-## GitHub MCP automation (PR + CI)
+Before you add a line, check that no reader could learn it from the code, a script or a check. If a check can enforce it, write the check and let its error name the fix. Write rules in English, as they stand today, without dates, issue numbers or how they came about. `git log` keeps the history.
 
-When the user asks to create a PR and verify CI, prefer GitHub MCP operations over local `git`, `gh` commands.
+## What must hold
 
-Repository defaults:
+- No lasting identifier of a device or its owner goes on the air, neither in an advertisement nor in a value that another device can read. `scripts/check-schema-privacy-invariant.py` looks for two such shapes, an owner key and a wallet address, and only in the schemas. Everything else is up to you.
+- The specification comes first. A change in behavior starts in `specs/`, and a change in the shape of public data starts in `schema/barnard/`. If the code shows that a specification is incomplete, correct the specification first. A schema change that breaks existing readers gets a new version folder, and the old one stays.
+- The native packages, in Swift and Kotlin, set how sensing behaves. The Flutter and React Native packages have Bluetooth code of their own that has to follow, and in places it does not yet. When you change how a native package behaves, look at both and say in the pull request what still differs.
+- Use the terms Scan, Advertise, Central, Peripheral, GATT and Transport, and no synonyms.
 
-- Repo: `levarac/barnard`
-- Base branch: `main`
+## Building and testing
 
-Recommended flow:
+The test jobs in `native-sdk.yml` and `dart.yml` under `.github/workflows/` are the reference for the commands. Run those for the packages you changed, and all of them before a release. The build of `BarnardCore` for Android in `swift-android.yml` downloads a toolchain of more than a gigabyte, so leave it to CI.
 
-1. Create a branch from the base branch (e.g., `feature/<topic>`).
-2. Push changes via GitHub MCP file operations (single commit is fine for small changes).
-3. Create a PR targeting the base branch.
-4. Verify CI is green:
-   - Poll the PR head commit status/checks until all required checks succeed.
-   - If checks fail, fix the underlying issue, push an updated commit, and re-check.
-5. Keep the PR description aligned with the spec:
-   - Link to the relevant spec and schema changes.
-   - Call out compatibility, security/privacy notes (especially “no device-unique persistent identifiers on-wire”).
+- Swift tests need a full Xcode. With the Command Line Tools they stop with `no such module 'XCTest'`. Set `DEVELOPER_DIR` for your command. Do not run `sudo xcode-select -s`: it changes every other checkout and session on the machine.
+- Test Swift with optimization: `swift test -Xswiftc -O` on the Mac, and `SWIFT_OPTIMIZATION_LEVEL=-O` with `xcodebuild` on a simulator. The tests also run a version of the signature math in plain Swift. Without optimization it is about nine times slower, and the suite looks as if it hangs.
+- Name a simulator by its UDID. Several can share a name.
+- Gradle needs a JDK 17 and the Android SDK. If they are not found, set `JAVA_HOME` and `ANDROID_HOME` for your command. `/usr/bin/java` exists on every Mac, but without a JDK it only prints an error.
+- A pull request that changes only Markdown starts no check in most cases. No check is not a green check.
 
-Notes:
+## Releases
 
-- Do not assume CI is green without checking the PR’s head commit status/checks.
-- If the repo uses required checks, treat “neutral”/“skipped” as non-success unless explicitly documented as acceptable.
-- When opening a PR, always link the related issues in the PR description:
-  - Use `Closes #<issue>` for the primary issue/epic when appropriate.
-  - Use `Refs #<issue>` for supporting/sub-issues.
+A tag, a GitHub release and a publication to Maven Central each need the maintainer's approval. [`RELEASING.md`](RELEASING.md) has the steps, and the places in the beid app that name the version.
 
-## Rules
+## Pull requests
 
-- Keep documentation in **English**.
-- Use the standard terminology consistently: **Scan / Advertise / Central / Peripheral / GATT / Transport**.
-- Prefer schema-first: update `schema/barnard/v1` (JSON Schema) when changing public shapes.
-- Do not add device-unique persistent identifiers to on-wire payload formats.
-- Keep mock/simulation implementations bounded (avoid unbounded memory growth).
-
-## Git Commit Messages
-
-Use **Conventional Commits** for PR-ready changes.
-
-Format:
-
-`<type>(<scope>): <summary>`
-
-Where:
-- `type`: `feat | fix | refactor | docs | test | chore | ci`
-- `scope` (optional): short area label like `flutter`, `android`, `ios`, `schema`, `spec`
-- `summary`: imperative, present tense, no trailing period
-
-Examples:
-- `feat(flutter): add GATT-first BLE transport + PoC app`
-- `fix(android): handle missing BLUETOOTH_CONNECT permission`
-- `docs(spec): clarify RPID delivery via GATT`
-
-## Spec Kit workflow (detailed)
-
-Treat `specs/` and `schema/` as the source of truth. Implementation follows the spec, not the other way around.
-
-### 0) Clarify scope
-
-- Identify the change type: bug fix, new feature, refactor, or behavior change.
-- Identify impacted surfaces: on-wire payloads, public APIs, examples, CI, docs.
-- Confirm constraints early (e.g., no persistent device identifiers on-wire).
-
-### 1) Write/update the spec (`specs/`)
-
-Create or update a spec document that makes the change reviewable without reading code.
-
-Minimum contents to include:
-
-- **Problem statement**: what is wrong/missing today, and why it matters.
-- **Goals / Non-goals**: keep them crisp; avoid scope creep.
-- **Glossary**: define terms and use the standard terminology (Scan/Advertise/Central/Peripheral/GATT/Transport).
-- **Behavior**: describe expected behavior as observable events and state changes.
-  - Prefer simple state machines and sequence diagrams (text form is fine).
-  - Specify error cases and retry behavior (including timeouts/backoff if relevant).
-- **Compatibility**: what must remain backward compatible and what can change.
-- **Security & privacy**: explicitly confirm the on-wire payload does not carry device-unique persistent identifiers.
-- **Examples**: include at least one concrete end-to-end example message/flow (human-readable).
-
-### 2) Update schemas first (`schema/barnard/v1`)
-
-If the change affects any public shapes (messages, config files, exported JSON, etc.), update JSON Schema before code.
-
-Guidelines:
-
-- Keep schemas strict enough to prevent ambiguous payloads.
-- Prefer additive changes (new optional fields) over breaking changes.
-- If a breaking change is unavoidable, introduce a new versioned schema directory (e.g., `schema/barnard/v2`) and keep the old version intact.
-- Add/update schema examples where the repository pattern supports it.
-
-### 3) Implement in packages (`packages/…`)
-
-- Implement exactly what the spec describes; if the code suggests the spec is incomplete, go back and update the spec first.
-- Keep boundaries clear:
-  - Transport-specific logic stays in Transport modules.
-  - GATT-specific behavior stays close to the Peripheral/Central interaction layer.
-- Prefer small, composable modules that can be unit-tested without hardware.
-
-### 4) Keep mocks/simulations bounded
-
-For mock Central/Peripheral or simulated Scan/Advertise behavior:
-
-- Avoid unbounded memory growth (use caps, TTLs, ring buffers, or eviction strategies).
-- Make determinism easy: allow fixed seeds or scripted scenarios when feasible.
-
-### 5) Update demos (`examples/`)
-
-- Ensure examples reflect the spec (happy path + at least one failure mode if relevant).
-- Keep examples runnable and minimal; prefer showcasing the protocol and shapes over app scaffolding.
-
-### 6) Tests and validation
-
-Add or update tests proportional to the change:
-
-- Schema validation tests (if present in the repo conventions).
-- Unit tests for parsing/serialization and edge cases.
-- Integration-style tests for end-to-end flows where feasible (including mock Transport).
-
-### 7) CI readiness (`.github/workflows/`)
-
-- Ensure CI passes with the updated spec, schema, packages, and examples.
-- If CI gaps are discovered (missing checks, missing schema validation), document them in the spec or as a follow-up task rather than silently ignoring them.
-
-## Definition of done (quick checklist)
-
-## Linking PRs to issues (Development sidebar)
-
-1. A PR that closes an issue puts `Closes #N` (one per issue) in its body. When the base is `main` the link appears automatically; editing the body after merge also creates it.
-2. Closing keywords are not evaluated when the base is not `main` (stacked PRs, `release/*` targets). Keep the PR's existing base. Add a manual closing link with the GraphQL `addCloseIssueReferences` mutation, using the issue's node ID as `issueId` and the PR node IDs as `pullRequestIds`, or use the issue's Development sidebar. Re-check the relationship with `issue.closedByPullRequestsReferences(includeClosedPrs: true, ...)` and verify the issue's state.
-3. The pre-merge checklist comment (review and verification results posted on the PR) states `Development link: done`, or `no issue` for PRs that close nothing.
-4. Comments and mentions are not links; verify with GraphQL.
-
-- Spec updated and readable without code.
-- Schema updated first (or explicitly “no public shape changes”).
-- Implementation matches spec; no extra behavior.
-- No device-unique persistent identifiers on-wire.
-- Mocks/simulations remain bounded.
-- Examples updated and runnable.
-- Tests updated; CI passes.
-
-## GitHub Projects (optional)
-
-If GitHub Projects tooling is available via MCP, also update the relevant Project item when you open/update a PR.
-
-Defaults:
-
-- Project: **Levarac Parallax** (number `1`; query its live name and fields before updating items)
-
-Guidance:
-
-- Link the PR (and/or issue) to the Project item.
-- Update the Project item’s status/fields according to the team’s conventions (do not guess field names; query them first).
-- Keep Project automation bounded (no mass-editing unrelated items).
-
-## Suggested workflow (short)
-
-1. Update `specs/` and/or `schema/` first
-2. Implement in language-specific packages (e.g., `packages/dart/barnard`)
-3. Add/adjust demos under `examples/`
-4. Ensure CI passes (`.github/workflows/`)
+- GitHub does not block a merge here, because `main` has no branch rules. Before a merge, check yourself that every check that applies has passed on the latest commit. The maintainer decides on every merge into `main`.
+- `Closes #N` in the description closes the issue when the pull request is merged into `main`. In a commit message it does so as soon as the commit reaches `main`. A merge into another branch closes nothing: link the issue in its Development sidebar, and close it by hand with the evidence. Before a merge, read `closingIssuesReferences` and the commit messages: a mention is not a link, and a link added after the merge closes nothing.
+- Name the specification and the schema that a change follows, and say what it means for compatibility and for what goes on the air.
+- Use Conventional Commits for commits and titles, such as `fix(android): handle a missing BLUETOOTH_CONNECT permission`.
+- Write documents, issues, pull requests and commits in English.
