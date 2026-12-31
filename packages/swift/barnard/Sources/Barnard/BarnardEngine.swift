@@ -1596,12 +1596,13 @@ public final class BarnardEngine: NSObject {
   private func retryEventInfoRead(for peripheral: CBPeripheral, error: Error) {
     let id = peripheral.identifier
     let now = Date().timeIntervalSince1970
+    let generation = discoveryGeneration
     let deadline = eventInfoRetryBudget.recordRecoverableFailure(id, now: now)
     emitDebug(level: "info", name: "gatt_event_info_unavailable", data: ["id": id.uuidString, "error": error.localizedDescription])
     finishConnection(peripheral)
     guard let deadline else { return }
     DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline - now)) { [weak self, weak peripheral] in
-      guard let self, let peripheral, self.isScanning else { return }
+      guard let self, let peripheral, self.isScanning, generation == self.discoveryGeneration else { return }
       self.lastConnectAttemptAt.removeValue(forKey: id)
       self.enqueueConnect(peripheral)
     }
