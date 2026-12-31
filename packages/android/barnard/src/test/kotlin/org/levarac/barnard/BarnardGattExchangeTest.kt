@@ -315,4 +315,15 @@ internal class BarnardGattExchangeTest {
         main.idleFor(1, java.util.concurrent.TimeUnit.SECONDS)
         assertTrue(snapshots.isEmpty())
     }
+
+    @Test
+    @Config(shadows = [PendingGattServer::class])
+    fun failedAdvertiseStartReleasesPendingServer() {
+        startWhileAdvertising(firstStart = true)
+        val callback = field("advertiseCallback").get(controller) as android.bluetooth.le.AdvertiseCallback
+        callback.onStartFailure(android.bluetooth.le.AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR)
+        val registration = field("serviceRegistration").get(controller) as BarnardV2Policy.ServiceRegistration<*>
+        assertTrue(!registration.hasServer())
+        assertTrue(!field("isAdvertising").getBoolean(controller))
+    }
 }

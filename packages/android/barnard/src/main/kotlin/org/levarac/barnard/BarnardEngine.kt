@@ -1065,6 +1065,12 @@ public class BarnardEngine(private val appContext: Context) {
         if (hasAdvertisePermission()) {
             adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback)
         }
+        clearAdvertiseState()
+        emitState("advertise_stop")
+        emitDebug("info", "advertise_stop", null)
+    }
+
+    private fun clearAdvertiseState() {
         if (isDebugBuild()) {
             val original = debugOriginalName
             if (original != null && adapter?.name != original) {
@@ -1077,8 +1083,6 @@ public class BarnardEngine(private val appContext: Context) {
         synchronized(eventInfoStateLock) {
             eventInfoSnapshots.clear()
         }
-        emitState("advertise_stop")
-        emitDebug("info", "advertise_stop", null)
     }
 
     // MARK: - GATT Server (v2)
@@ -1496,7 +1500,7 @@ public class BarnardEngine(private val appContext: Context) {
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartFailure(errorCode: Int) {
             emitError("advertise_failed", "errorCode=$errorCode", recoverable = true)
-            isAdvertising = false
+            clearAdvertiseState()
             emitState("advertise_failed")
         }
 
