@@ -576,6 +576,7 @@ final class BarnardBleController: NSObject {
   private func startAdvertise() {
     let manager = ensurePeripheralManager()
     if isAdvertising {
+      if manager.state == .poweredOn { ensureGattService() }
       shouldStartAdvertiseWhenReady = false
       return
     }

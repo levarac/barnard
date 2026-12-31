@@ -1179,6 +1179,7 @@ public final class BarnardEngine: NSObject {
   private func startAdvertiseInternal() {
     let manager = ensurePeripheralManager()
     if isAdvertising {
+      if manager.state == .poweredOn { ensureGattService() }
       shouldStartAdvertiseWhenReady = false
       return
     }

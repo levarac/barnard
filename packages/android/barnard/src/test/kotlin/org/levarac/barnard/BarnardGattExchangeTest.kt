@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattServer
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothProfile
 import android.content.Context
@@ -18,8 +19,19 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowBluetoothAdapter
 import org.robolectric.shadows.ShadowBluetoothGatt
+import org.robolectric.shadows.ShadowBluetoothGattServer
+
+// Delay the registration result until the test delivers onServiceAdded.
+@Implements(BluetoothGattServer::class)
+internal class PendingGattServer : ShadowBluetoothGattServer() {
+    @Implementation
+    fun addService(service: BluetoothGattService): Boolean = true
+}
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
@@ -140,5 +152,33 @@ internal class BarnardGattExchangeTest {
         armWatchdog()
 
         assertSame(deadline, field("connectWatchdog").get(controller))
+    }
+
+    private fun startWhileAdvertising(firstStart: Boolean = false): ShadowBluetoothGattServer {
+        val adapter = Shadow.extract<ShadowBluetoothAdapter>(BluetoothAdapter.getDefaultAdapter())
+        adapter.setEnabled(true)
+        adapter.setIsMultipleAdvertisementSupported(true)
+        field("isAdvertising").setBoolean(controller, true)
+        val method = if (firstStart) "buildAndAddGattServer" else "startAdvertiseInternal"
+        controller.javaClass.getDeclaredMethod(method).apply { isAccessible = true }.invoke(controller)
+        val registration = field("serviceRegistration").get(controller)
+        val pending = registration.javaClass.getDeclaredField("pending").apply { isAccessible = true }
+        return Shadow.extract(pending.get(registration) as BluetoothGattServer)
+    }
+
+    @Test
+    @Config(shadows = [PendingGattServer::class])
+    fun failedServiceRegistrationCanRetryWhileAdvertising() {
+        val first = startWhileAdvertising(firstStart = true)
+        val registration = field("serviceRegistration").get(controller) as BarnardV2Policy.ServiceRegistration<*>
+        assertNull(registration.registered)
+        first.gattServerCallback.onServiceAdded(BluetoothGatt.GATT_FAILURE, service)
+        assertTrue(!registration.hasServer())
+        val retry = startWhileAdvertising()
+        assertSame(retry, startWhileAdvertising())
+        first.gattServerCallback.onServiceAdded(BluetoothGatt.GATT_SUCCESS, service)
+        assertNull(registration.registered)
+        retry.gattServerCallback.onServiceAdded(BluetoothGatt.GATT_SUCCESS, service)
+        assertSame(retry, Shadow.extract<ShadowBluetoothGattServer>(registration.registered as BluetoothGattServer))
     }
 }

@@ -591,9 +591,8 @@ internal class BarnardController(
             emitError("advertise_failed", "BluetoothLeAdvertiser is null", recoverable = true)
             return
         }
-        if (isAdvertising) return
-
         if (!ensureGattServer()) return
+        if (isAdvertising) return
 
         val localName = if (isDebugBuild()) {
             val deviceSecret = getOrCreateDeviceSecret()
