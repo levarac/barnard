@@ -263,4 +263,21 @@ void main() {
       expect(event, isA<ErrorEvent>());
     });
   });
+
+  test("incomplete or contradictory permission data fails closed", () {
+    final status = <String, Object?>{
+      "permissions": {"scan": "denied"},
+      "requiredPermissions": ["scan"],
+      "missingPermissions": [],
+    };
+    expect(BarnardPermissionStatus.fromMap(status).allGranted, isFalse);
+    status["permissions"] = {"scan": "granted"};
+    status.remove("missingPermissions");
+    expect(BarnardPermissionStatus.fromMap(status).allGranted, isFalse);
+    status["missingPermissions"] = [];
+    status["permissions"] = {};
+    expect(BarnardPermissionStatus.fromMap(status).allGranted, isFalse);
+    status["requiredPermissions"] = [];
+    expect(BarnardPermissionStatus.fromMap(status).allGranted, isTrue);
+  });
 }

@@ -52,4 +52,11 @@ void main() {
       throwsRangeError,
     );
   });
+
+  test("a null permission response cannot grant permissions", () async {
+    final client = await BarnardBleClient.create();
+    addTearDown(client.dispose);
+    expect((await client.getPermissionStatus()).allGranted, isFalse);
+    expect((await client.requestPermissions()).allGranted, isFalse);
+  });
 }
