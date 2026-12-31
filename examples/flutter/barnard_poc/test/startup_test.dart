@@ -16,6 +16,9 @@ class _Documents extends Fake implements Directory {
 }
 
 class _LogFile extends Fake implements File {
+  _LogFile(this.failureMode);
+  final FileMode? failureMode;
+
   @override
   String get path => "Documents/barnard-smoke.ndjson";
 
@@ -25,15 +28,21 @@ class _LogFile extends Fake implements File {
     FileMode mode = FileMode.write,
     Encoding encoding = utf8,
     bool flush = false,
-  }) async => this;
+  }) async {
+    if (mode == failureMode) throw const FileSystemException("unwritable");
+    return this;
+  }
 }
 
 class _LogIO extends IOOverrides {
+  _LogIO([this.failureMode]);
+  final FileMode? failureMode;
+
   @override
   Directory createDirectory(String path) => _Documents();
 
   @override
-  File createFile(String path) => _LogFile();
+  File createFile(String path) => _LogFile(failureMode);
 }
 
 void main() {
@@ -82,4 +91,17 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(calls.where((call) => call == "dispose"), hasLength(1));
   });
+
+  for (final mode in [FileMode.write, FileMode.append]) {
+    testWidgets("log failure in $mode still initializes BLE", (tester) async {
+      permission = Completer<Map<String, Object?>>();
+      IOOverrides.global = _LogIO(mode);
+      await tester.pumpWidget(const MyApp());
+      expect(tester.takeException(), isNull);
+      expect(calls, contains("getPermissionStatus"));
+      permission.complete({});
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 }

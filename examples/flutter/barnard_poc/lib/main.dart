@@ -2353,6 +2353,15 @@ class _SmokeLog {
   Future<void> _lastWrite = Future<void>.value();
 
   Future<void> reset() async {
+    try {
+      await _initialize();
+    } on FileSystemException {
+      // Diagnostics must not prevent BLE startup.
+      _file = null;
+    }
+  }
+
+  Future<void> _initialize() async {
     final String home =
         Platform.environment["HOME"] ?? Directory.systemTemp.path;
     final Directory dir = Directory("$home/Documents");
@@ -2374,7 +2383,12 @@ class _SmokeLog {
     final File? file = _file;
     if (file == null) return Future<void>.value();
     _lastWrite = _lastWrite.then((_) async {
-      await file.writeAsString("$line\n", mode: FileMode.append, flush: true);
+      if (_file != file) return;
+      try {
+        await file.writeAsString("$line\n", mode: FileMode.append, flush: true);
+      } on FileSystemException {
+        _file = null;
+      }
     });
     return _lastWrite;
   }
