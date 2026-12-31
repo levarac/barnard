@@ -224,6 +224,21 @@ final class BarnardEngineGattTests: XCTestCase {
     XCTAssertNil(engine.nextGattService(peer))
   }
 
+  func testBoundaryCrossingStopsBeforeNextServiceAndReleasesAttempt() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = beginServices(engine, count: 2)
+    let values = BarnardEngine.PeripheralGattValues(
+      rpid: Data(repeating: 1, count: 17),
+      rpidReadStartedAt: Date(timeIntervalSince1970: 1799),
+      rpidReadCompletedAt: Date(timeIntervalSince1970: 1800),
+      eventInfoAttempt: true
+    )
+    XCTAssertFalse(engine.resolveGattRpid(peer, values: values))
+    XCTAssertNil(engine.nextGattService(peer))
+    engine.endGattAttempt(peer)
+    XCTAssertTrue(engine.eventInfoRetryBudget.canStart(peer, now: Date().timeIntervalSince1970))
+  }
+
   func testEmptyEventInfoDoesNotHideSecondService() throws {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     let peer = UUID()

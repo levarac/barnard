@@ -922,6 +922,7 @@ final class BarnardBleController: NSObject {
         eninSeconds: eninSeconds,
         beaconChain: beaconChain
       ) else {
+        peripheralReadValues[id]?.remainingServices = []
         emitDebug(level: "warn", name: "gatt_rpid_read_crossed_enin_boundary", data: [
           "id": id.uuidString,
           "startedAt": (values.rpidReadStartedAt ?? completedAt).timeIntervalSince1970,

@@ -1637,6 +1637,7 @@ public final class BarnardEngine: NSObject {
           peripheralReadValues[id]?.eventInfoAttempt = false
           eventInfoRetryBudget.releaseUnreadAttempt(id)
         }
+        peripheralReadValues[id]?.remainingServices = []
         emitDebug(level: "warn", name: "gatt_rpid_read_crossed_enin_boundary", data: [
           "id": id.uuidString,
           "startedAt": (values.rpidReadStartedAt ?? completedAt).timeIntervalSince1970,

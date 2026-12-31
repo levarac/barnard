@@ -418,6 +418,23 @@ internal class BarnardGattExchangeTest {
     }
 
     @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun boundaryCrossingStopsBeforeNextServiceAndReleasesAttempt() {
+        val reads = beginServices(2, "eventCodeHashCharUuid", "rpidCharUuid", "displayIdCharUuid")
+        respond(reads.last(), BarnardCrypto.computeEventCodeHash("hall"))
+        respond(reads.last(), ByteArray(17) { 1 })
+        val attempts = field("peripheralReadValues").get(controller) as Map<*, *>
+        val pending = checkNotNull(attempts[device.address])
+        pending.javaClass.getDeclaredField("rpidReadStartedAtMs").apply { isAccessible = true }.set(pending, 1_799_000L)
+        pending.javaClass.getDeclaredField("rpidReadCompletedAtMs").apply { isAccessible = true }.set(pending, 1_800_000L)
+        respond(reads.last(), ByteArray(4))
+        assertEquals(3, reads.size)
+        assertTrue(attempts.isEmpty())
+        val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
+        assertTrue(budget.canStart(device.address, System.currentTimeMillis()))
+    }
+
+    @Test
     @Suppress("UNCHECKED_CAST")
     @Config(shadows = [PendingGattRead::class])
     fun failedEventInfoDoesNotHideSecondService() {
