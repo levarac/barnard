@@ -123,6 +123,200 @@ final class BarnardEngineB002ReadResponseTests: XCTestCase {
 }
 
 final class BarnardEngineGattTests: XCTestCase {
+  func testOnlyStartingScanResetsDiscoveryAndAttempts() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = UUID()
+    let budget = engine.eventInfoRetryBudget
+    let previous = engine.eventInfoDiscoverySession
+    budget.recordSemanticUnavailable(peer)
+    engine.startScanInternal(state: .resetting) { XCTFail("Scan is unavailable") }
+    XCTAssertTrue(previous === engine.eventInfoDiscoverySession)
+    XCTAssertFalse(budget.canStart(peer, now: Date().timeIntervalSince1970))
+    var starts = 0
+    engine.startScanInternal(state: .poweredOn) {
+      starts += 1
+      XCTAssertFalse(previous === engine.eventInfoDiscoverySession)
+      XCTAssertTrue(budget.canStart(peer, now: Date().timeIntervalSince1970))
+    }
+    let active = engine.eventInfoDiscoverySession
+    budget.recordSemanticUnavailable(peer)
+    engine.startScanInternal(state: .poweredOn) { starts += 1 }
+    XCTAssertEqual(starts, 1)
+    XCTAssertTrue(active === engine.eventInfoDiscoverySession)
+    XCTAssertFalse(budget.canStart(peer, now: Date().timeIntervalSince1970))
+    engine.stopScan()
+  }
+
+  func testBoundaryRetryDoesNotSurviveDiscoveryResetWhileScanning() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.startScanInternal(state: .poweredOn) {}
+    var retries = 0
+    let stale = engine.boundaryRetry { retries += 1 }
+    engine.leaveEvent()
+    stale.work.perform()
+    XCTAssertEqual(retries, 0)
+    engine.boundaryRetry { retries += 1 }.work.perform()
+    XCTAssertEqual(retries, 1)
+    engine.stopScan()
+  }
+
+  func testEventInfoRetryDoesNotSurviveStopAndRestart() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.startScanInternal(state: .poweredOn) {}
+    let peer = UUID()
+    let now = Date()
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+    var retries = 0
+    let retry = try XCTUnwrap(engine.eventInfoRetry(peer, reason: "timeout", now: now) { _ in retries += 1 })
+    XCTAssertEqual(retry.delay, 30)
+    engine.stopScan()
+    engine.startScanInternal(state: .poweredOn) {}
+    retry.work.perform()
+    XCTAssertEqual(retries, 0)
+    engine.stopScan()
+  }
+
+  func testPreReadFailuresExhaustOnlyEventInfoAtConnectionStart() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = UUID()
+    let now = Date()
+    for delay in [0.0, 31.0] {
+      let start = now.addingTimeInterval(delay)
+      XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: start))
+      XCTAssertEqual(engine.peripheralReadValues[peer]?.eventInfoAttempt, true)
+      XCTAssertFalse(engine.eventInfoRetryBudget.canStart(peer, now: start.timeIntervalSince1970))
+      engine.endGattAttempt(peer, now: start)
+    }
+    let later = now.addingTimeInterval(62)
+    XCTAssertFalse(engine.beginGattAttempt(peer, eventInfoOnly: true, now: later))
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: later))
+    XCTAssertEqual(engine.peripheralReadValues[peer]?.eventInfoAttempt, false)
+  }
+
+  func testMismatchRetryRefreshesHashAndSkipsRpidEvenWhenHashNowMatches() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.joinEvent("fake-event")
+    engine.startScanInternal(state: .poweredOn) {}
+    defer { engine.leaveEvent() }
+    let peer = UUID()
+    let now = Date()
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+    XCTAssertFalse(engine.shouldReadRpid(peer, afterB004: Data(repeating: 0, count: 8)))
+    XCTAssertFalse(engine.canEnqueue(peer, eventInfoOnly: false, now: now))
+    let later = now.addingTimeInterval(31)
+    var accepted = false
+    let retry = try XCTUnwrap(engine.eventInfoRetry(peer, reason: "transport", now: now) { only in
+      XCTAssertTrue(only)
+      accepted = engine.canEnqueue(peer, eventInfoOnly: only, now: later)
+        && engine.beginGattAttempt(peer, eventInfoOnly: only, now: later)
+    })
+    engine.endGattAttempt(peer, now: now)
+    retry.work.perform()
+    XCTAssertTrue(accepted)
+    let fresh = BarnardCrypto.computeEventCodeHash("fake-event")
+    XCTAssertFalse(engine.shouldReadRpid(peer, afterB004: fresh))
+    XCTAssertEqual(engine.peripheralReadValues[peer]?.eventCodeHash, fresh)
+    XCTAssertTrue(engine.beginEventInfoRead(peer, available: true))
+    XCTAssertTrue(engine.isResolutionBackedOff(peer, now: now.addingTimeInterval(299)))
+    XCTAssertFalse(engine.isResolutionBackedOff(peer, now: now.addingTimeInterval(301)))
+  }
+
+  func testRefusedRpidEventInfoTimeoutRetriesWithoutChangingBackoff() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.startScanInternal(state: .poweredOn) {}
+    let peer = UUID()
+    let now = Date()
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+    let refused = BarnardEngine.PeripheralGattValues(rpid: Data(repeating: 2, count: 17))
+    XCTAssertTrue(engine.resolveGattRpid(peer, values: refused))
+    XCTAssertTrue(engine.beginEventInfoRead(peer, available: true))
+    var retried = false
+    engine.handleGattTimeout(peer, retryEventInfo: {
+      let retry = engine.eventInfoRetry(peer, reason: "timeout", now: now) { retried = $0 }
+      XCTAssertEqual(retry?.delay, 30)
+      retry?.work.perform()
+    }, retryBoundary: { XCTFail("Unexpected boundary") }, finish: { XCTFail("Missing B005 retry") })
+    XCTAssertTrue(retried)
+    XCTAssertTrue(engine.eventInfoRetryBudget.retryDue(peer, now: now.timeIntervalSince1970 + 30))
+    XCTAssertTrue(engine.isResolutionBackedOff(peer, now: now.addingTimeInterval(299)))
+    XCTAssertFalse(engine.isResolutionBackedOff(peer, now: now.addingTimeInterval(301)))
+    engine.stopScan()
+  }
+
+  func testIdleSnapshotExpiresFromLastContinuationWithoutAnotherRead() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.joinEvent("fake-event")
+    defer { engine.leaveEvent() }
+    try engine.configureEventInfoServing(
+      organizerDesignated: true, eventActiveForDiscovery: true, eventDisplayName: "Hall"
+    )
+    let peer = UUID()
+    var expiries: [DispatchWorkItem] = []
+    func read(_ offset: Int) {
+      engine.processEventInfoRead(peer, offset: offset, schedule: { delay, work in
+        XCTAssertEqual(delay, 30)
+        expiries.append(work)
+      }) { value, status in
+        XCTAssertEqual(status, .success)
+        XCTAssertNotNil(value)
+      }
+    }
+    read(0)
+    let first = try XCTUnwrap(expiries.first)
+    read(1)
+    XCTAssertEqual(expiries.count, 2)
+    XCTAssertTrue(first.isCancelled)
+    XCTAssertEqual(engine.eventInfoSnapshotCount, 1)
+    try XCTUnwrap(expiries.last).perform()
+    XCTAssertEqual(engine.eventInfoSnapshotCount, 0)
+  }
+
+  func testEventInfoNameOnlyAppliesToItsEvent() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    defer { engine.leaveEvent() }
+    engine.joinEvent("fake-a")
+    try engine.configureEventInfoServing(
+      organizerDesignated: true, eventActiveForDiscovery: true, eventDisplayName: "Hall A"
+    )
+    engine.joinEvent("fake-a")
+    XCTAssertNotNil(engine.eventInfoValueForRead())
+    engine.joinEvent("fake-b")
+    XCTAssertNil(engine.eventInfoValueForRead())
+    try engine.configureEventInfoServing(
+      organizerDesignated: true, eventActiveForDiscovery: true, eventDisplayName: "Hall B"
+    )
+    XCTAssertNotNil(engine.eventInfoValueForRead())
+    engine.configure(eventCode: "fake-c")
+    XCTAssertNil(engine.eventInfoValueForRead())
+    try engine.configureEventInfoServing(
+      organizerDesignated: true, eventActiveForDiscovery: true, eventDisplayName: "Hall C"
+    )
+    engine.leaveEvent()
+    engine.joinEvent("fake-d")
+    XCTAssertNil(engine.eventInfoValueForRead())
+  }
+
+  func testBoundaryRetryCanReadEventInfoAndRetainsPreviousFailure() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let budget = engine.eventInfoRetryBudget
+    let peer = UUID()
+    let now = Date()
+    budget.recordRecoverableFailure(peer, now: now.timeIntervalSince1970 - 31)
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+    let values = BarnardEngine.PeripheralGattValues(
+      rpid: Data(repeating: 1, count: 17),
+      rpidReadStartedAt: Date(timeIntervalSince1970: 1799),
+      rpidReadCompletedAt: Date(timeIntervalSince1970: 1800),
+      eventInfoAttempt: true
+    )
+    XCTAssertFalse(engine.resolveGattRpid(peer, values: values))
+    engine.endGattAttempt(peer, now: now)
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now.addingTimeInterval(1)))
+    XCTAssertTrue(engine.beginEventInfoRead(peer, available: true))
+    budget.recordSuccessfulAttempt(peer, now: now.timeIntervalSince1970 + 1)
+    XCTAssertFalse(budget.canStart(peer, now: now.timeIntervalSince1970 + 60))
+  }
+
   func testRefusedRpidIsNotCachedAndUsesRejectedBackoff() {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     let id = UUID()

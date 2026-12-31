@@ -230,4 +230,55 @@ internal class BarnardGattExchangeTest {
         assertTrue(reads.isEmpty())
         assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
     }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun resetCancelsBoundaryRetryEvenWhenScanRestarts() {
+        val pending = field("pendingBoundaryRetryDevices").get(controller) as MutableMap<String, android.bluetooth.BluetoothDevice>
+        pending[device.address] = device
+        controller.javaClass.getDeclaredMethod("schedulePendingBoundaryRetry", String::class.java)
+            .apply { isAccessible = true }.invoke(controller, device.address)
+        controller.javaClass.getDeclaredMethod("resetPeerDiscoveryState", String::class.java)
+            .apply { isAccessible = true }.invoke(controller, "scan_stop")
+        field("isScanning").setBoolean(controller, true)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(1, java.util.concurrent.TimeUnit.SECONDS)
+        assertTrue((field("lastConnectAttemptAtMs").get(controller) as Map<*, *>).isEmpty())
+        assertNull(field("activeGatt").get(controller))
+    }
+
+    @Test
+    @Config(shadows = [PendingGattServer::class])
+    fun failedAdvertiseStartReleasesPendingServer() {
+        startWhileAdvertising(firstStart = true)
+        val callback = field("advertiseCallback").get(controller) as android.bluetooth.le.AdvertiseCallback
+        callback.onStartFailure(android.bluetooth.le.AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR)
+        val registration = field("serviceRegistration").get(controller) as BarnardV2Policy.ServiceRegistration<*>
+        assertTrue(!registration.hasServer())
+        assertTrue(!field("isAdvertising").getBoolean(controller))
+    }
+
+    @Test
+    @Config(shadows = [PendingGattServer::class])
+    fun oldServerCannotPublishNewEventHashWhileJoinIsInProgress() {
+        val old = startWhileAdvertising(firstStart = true)
+        val prefs = field("prefs").get(controller) as android.content.SharedPreferences
+        var observed = false
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "eventCode") {
+                observed = true
+                old.gattServerCallback.onCharacteristicReadRequest(device, 1, 0, characteristic("eventCodeHashCharUuid"))
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        try {
+            controller.javaClass.getDeclaredMethod("joinEvent", String::class.java)
+                .apply { isAccessible = true }.invoke(controller, "fake-new-event")
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertTrue(observed)
+            assertTrue(old.responses.isEmpty())
+        } finally {
+            prefs.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+    }
 }

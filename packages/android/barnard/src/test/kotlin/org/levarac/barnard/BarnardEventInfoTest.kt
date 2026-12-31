@@ -12,6 +12,31 @@ import org.junit.Test
 
 class BarnardEventInfoTest {
     @Test
+    fun rejectedLookupsDoNotExtendDiscoverySession() {
+        val budget = BarnardEventInfoRetryBudget()
+        assertEquals(true, budget.canStart("first", 0L))
+        budget.recordSemanticUnavailable("peer", 240_000L)
+        assertEquals(false, budget.canStart("peer", 299_999L))
+        assertEquals(true, budget.canStart("peer", 300_000L))
+    }
+
+    @Test
+    fun connectionFailureConsumesAnAttemptBeforeAnyRead() {
+        val budget = BarnardEventInfoRetryBudget()
+        assertEquals(true, budget.beginAttempt("peer", 0L))
+        assertEquals(false, budget.canStart("peer", 1L))
+        budget.endConnection("peer", 2_000L)
+        assertEquals(false, budget.canStart("peer", 31_999L))
+        assertEquals(true, budget.beginAttempt("peer", 32_000L))
+        budget.endConnection("peer", 34_000L)
+        assertEquals(true, budget.canConnect("peer", 65_000L))
+        assertEquals(false, budget.retryDue("peer", 65_000L))
+        assertEquals(false, budget.beginAttempt("peer", 65_000L))
+        assertEquals(true, budget.canConnect("peer", 300_000L))
+        assertEquals(true, budget.beginAttempt("peer", 300_000L))
+    }
+
+    @Test
     fun failedSuccessfulB005ResponseDiscardsItsSnapshot() {
         assertEquals(true, shouldDiscardEventInfoSnapshotAfterResponse(BluetoothGatt.GATT_SUCCESS, responseSent = false))
         assertEquals(false, shouldDiscardEventInfoSnapshotAfterResponse(BluetoothGatt.GATT_SUCCESS, responseSent = true))

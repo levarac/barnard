@@ -100,6 +100,31 @@ final class BarnardEventInfoTests: XCTestCase {
     XCTAssertFalse(names.additionalEventsOmitted)
   }
 
+  func testRejectedLookupsDoNotExtendDiscoverySession() {
+    let budget = BarnardEventInfoRetryBudget()
+    let peer = UUID()
+    XCTAssertTrue(budget.canStart(UUID(), now: 0))
+    budget.recordSemanticUnavailable(peer, now: 240)
+    XCTAssertFalse(budget.canStart(peer, now: 299))
+    XCTAssertTrue(budget.canStart(peer, now: 300))
+  }
+
+  func testConnectionFailureConsumesAnAttemptBeforeAnyRead() {
+    let peer = UUID()
+    let budget = BarnardEventInfoRetryBudget()
+    XCTAssertTrue(budget.beginAttempt(peer, now: 0))
+    XCTAssertFalse(budget.canStart(peer, now: 1))
+    budget.endConnection(peer, now: 2)
+    XCTAssertFalse(budget.canStart(peer, now: 31))
+    XCTAssertTrue(budget.beginAttempt(peer, now: 32))
+    budget.endConnection(peer, now: 34)
+    XCTAssertTrue(budget.canConnect(peer, now: 65))
+    XCTAssertFalse(budget.retryDue(peer, now: 65))
+    XCTAssertFalse(budget.beginAttempt(peer, now: 65))
+    XCTAssertTrue(budget.canConnect(peer, now: 300))
+    XCTAssertTrue(budget.beginAttempt(peer, now: 300))
+  }
+
   func testRetryBudgetAllowsOnlyTwoTransportAttemptsWithThirtySecondBackoff() {
     let retries = BarnardEventInfoRetryBudget()
     let peer = UUID()

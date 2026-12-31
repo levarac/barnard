@@ -148,9 +148,10 @@ public class BarnardEngine(private val appContext: Context) {
     private var eventInfoServePolicy = BarnardEventInfoServePolicy()
     @Volatile
     private var eventInfoDisplayName: String? = null
-    private data class EventInfoSnapshot(val value: ByteArray, @Volatile var lastRequestAtMs: Long)
+    private class EventInfoSnapshot(val value: ByteArray, var lastRequestAtMs: Long) {
+        var expiry: Runnable? = null
+    }
     private val eventInfoStateLock = Any()
-    private val eventInfoConnectionEpochs: MutableMap<String, Long> = ConcurrentHashMap()
     private val eventInfoSnapshots: MutableMap<String, EventInfoSnapshot> = ConcurrentHashMap()
     private val eventInfoRetryBudget = BarnardEventInfoRetryBudget()
     private var eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(System.currentTimeMillis())
@@ -238,9 +239,11 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - Connection Queue
 
-    private val connectQueue: ArrayDeque<BluetoothDevice> = ArrayDeque()
+    private data class ConnectRequest(val device: BluetoothDevice, val eventInfoOnly: Boolean)
+    private val connectQueue: ArrayDeque<ConnectRequest> = ArrayDeque()
     private val lastConnectAttemptAtMs: MutableMap<String, Long> = mutableMapOf()
     private val resolutionBackoffUntilMs: MutableMap<String, Long> = mutableMapOf()
+    private val retryToken = Any()
     private val pendingBoundaryRetryDevices: MutableMap<String, BluetoothDevice> = mutableMapOf()
     private val boundaryRetryBudget = BarnardV2Policy.BoundaryRetryBudget()
     @Volatile private var activeGatt: BluetoothGatt? = null
@@ -267,6 +270,8 @@ public class BarnardEngine(private val appContext: Context) {
         var rpidReadCompletedAtMs: Long? = null,
         var waitingForDisplayId: Boolean = false,
         var waitingForEventInfo: Boolean = false,
+        var eventInfoAttempt: Boolean = true,
+        var eventInfoOnly: Boolean = false,
         var detectedDisplayId: ByteArray? = null
     )
 
@@ -363,9 +368,11 @@ public class BarnardEngine(private val appContext: Context) {
         beaconChain: BarnardBeaconChain = BarnardBeaconChain.ethereumMainnet,
         eventCode: String? = null,
     ) {
-        this.eninMode = eninMode.toInternal()
-        this.eninSeconds = eninSeconds.coerceIn(12L, 3600L)
-        this.beaconChain = beaconChain.toInternal()
+        synchronized(this) {
+            this.eninMode = eninMode.toInternal()
+            this.eninSeconds = eninSeconds.coerceIn(12L, 3600L)
+            this.beaconChain = beaconChain.toInternal()
+        }
 
         if (!eventCode.isNullOrEmpty() && eventCode != this.eventCode) {
             joinEvent(eventCode)
@@ -379,15 +386,20 @@ public class BarnardEngine(private val appContext: Context) {
         ))
     }
 
-    /** Sets B005 serving state. This is local host state and defaults to off. */
+    /**
+     * Sets B005 serving state. This is local host state and defaults to off.
+     * Join the event first: joining another event or leaving clears the display name.
+     */
     public fun configureEventInfoServing(
         organizerDesignated: Boolean = false,
         eventActiveForDiscovery: Boolean = false,
         eventDisplayName: String? = null,
     ) {
         eventDisplayName?.let(BarnardEventInfoCodec::validateEventDisplayName)
-        eventInfoServePolicy = BarnardEventInfoServePolicy(organizerDesignated, eventActiveForDiscovery)
-        eventInfoDisplayName = eventDisplayName
+        synchronized(eventInfoStateLock) {
+            eventInfoServePolicy = BarnardEventInfoServePolicy(organizerDesignated, eventActiveForDiscovery)
+            eventInfoDisplayName = eventDisplayName
+        }
     }
 
     /**
@@ -762,12 +774,6 @@ public class BarnardEngine(private val appContext: Context) {
     }
 
     public fun startScan(allowDuplicates: Boolean = true) {
-        if (!isScanning) {
-            synchronized(eventInfoStateLock) {
-                eventInfoRetryBudget.clearAll()
-                eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(System.currentTimeMillis())
-            }
-        }
         this.allowDuplicates = allowDuplicates
         startScanInternal()
     }
@@ -809,13 +815,17 @@ public class BarnardEngine(private val appContext: Context) {
 
     public fun joinEvent(code: String) {
         resetPeerDiscoveryState("join_event")
-        eventCode = code
-        prefs.edit().putString("eventCode", code).apply()
-
         val deviceSecret = getOrCreateDeviceSecret()
-        currentTek = BarnardCrypto.deriveTekForEvent(deviceSecret, code)
-
-        rebuildGattServerIfNeeded()
+        val nextTek = BarnardCrypto.deriveTekForEvent(deviceSecret, code)
+        synchronized(this) {
+            synchronized(eventInfoStateLock) {
+                if (eventCode != null && eventCode != code) eventInfoDisplayName = null
+                eventCode = code
+            }
+            currentTek = nextTek
+            rebuildGattServerIfNeeded()
+            prefs.edit().putString("eventCode", code).apply()
+        }
 
         emitState("join_event")
         emitDebug("info", "join_event", mapOf(
@@ -826,20 +836,24 @@ public class BarnardEngine(private val appContext: Context) {
 
     public fun leaveEvent() {
         resetPeerDiscoveryState("leave_event")
-        // A supplied v2 container commits to one event. Leaving is the single
-        // call that unambiguously says this device is no longer part of it, so
-        // the container goes with it rather than staying on the air under a
-        // signature for an event the device has left. Joining and reconfiguring
-        // do not clear it: neither says the previous event ended, and a host
-        // that provisions a container before joining would lose it.
-        synchronized(eventInfoStateLock) { ownEnvelopeV2Container = null }
-        eventCode = null
-        prefs.edit().remove("eventCode").apply()
-
         val deviceSecret = getOrCreateDeviceSecret()
-        currentTek = BarnardCrypto.deriveTekForAnonymous(deviceSecret)
-
-        rebuildGattServerIfNeeded()
+        val nextTek = BarnardCrypto.deriveTekForAnonymous(deviceSecret)
+        synchronized(this) {
+            // A supplied v2 container commits to one event. Leaving is the single
+            // call that unambiguously says this device is no longer part of it, so
+            // the container goes with it rather than staying on the air under a
+            // signature for an event the device has left. Joining and reconfiguring
+            // do not clear it: neither says the previous event ended, and a host
+            // that provisions a container before joining would lose it.
+            synchronized(eventInfoStateLock) {
+                ownEnvelopeV2Container = null
+                eventInfoDisplayName = null
+                eventCode = null
+            }
+            currentTek = nextTek
+            rebuildGattServerIfNeeded()
+            prefs.edit().remove("eventCode").apply()
+        }
 
         emitState("leave_event")
         emitDebug("info", "leave_event", null)
@@ -847,8 +861,10 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - Event Mode Control (internal helpers)
 
-    private fun currentEnin(timestampMs: Long = System.currentTimeMillis()): UInt {
-        return BarnardCrypto.calculateEnin(
+    private fun currentEnin(timestampMs: Long = System.currentTimeMillis()): UInt = eninAt(timestampMs)
+
+    internal var eninAt: (Long) -> UInt = { timestampMs ->
+        BarnardCrypto.calculateEnin(
             timestampMs = timestampMs,
             mode = eninMode,
             eninSeconds = eninSeconds,
@@ -925,6 +941,11 @@ public class BarnardEngine(private val appContext: Context) {
             .setServiceUuid(ParcelUuid(serviceUuid))
             .build()
 
+        synchronized(eventInfoStateLock) {
+            val now = System.currentTimeMillis()
+            eventInfoRetryBudget.reset(now)
+            eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(now)
+        }
         s.startScan(listOf(filter), settings, cb)
         isScanning = true
 
@@ -952,7 +973,8 @@ public class BarnardEngine(private val appContext: Context) {
         emitDebug("info", "scan_stop", null)
     }
 
-    private fun resetPeerDiscoveryState(reason: String) {
+    private fun resetPeerDiscoveryState(reason: String): Unit = synchronized(gattCallback) {
+        mainHandler.removeCallbacksAndMessages(retryToken)
         connectQueue.clear()
         activeGatt?.close()
         activeGatt = null
@@ -965,8 +987,9 @@ public class BarnardEngine(private val appContext: Context) {
         pendingBoundaryRetryDevices.clear()
         boundaryRetryBudget.clearAll()
         synchronized(eventInfoStateLock) {
-            eventInfoRetryBudget.clearAll()
-            eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            eventInfoRetryBudget.reset(now)
+            eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(now)
         }
         peripheralReadValues.clear()
         knownPeers.clear()
@@ -1058,6 +1081,12 @@ public class BarnardEngine(private val appContext: Context) {
         if (hasAdvertisePermission()) {
             adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback)
         }
+        clearAdvertiseState()
+        emitState("advertise_stop")
+        emitDebug("info", "advertise_stop", null)
+    }
+
+    private fun clearAdvertiseState() {
         if (isDebugBuild()) {
             val original = debugOriginalName
             if (original != null && adapter?.name != original) {
@@ -1068,11 +1097,8 @@ public class BarnardEngine(private val appContext: Context) {
         isAdvertising = false
         serviceRegistration.clear()?.close()
         synchronized(eventInfoStateLock) {
-            eventInfoConnectionEpochs.clear()
             eventInfoSnapshots.clear()
         }
-        emitState("advertise_stop")
-        emitDebug("info", "advertise_stop", null)
     }
 
     // MARK: - GATT Server (v2)
@@ -1083,14 +1109,16 @@ public class BarnardEngine(private val appContext: Context) {
 
     @SuppressLint("MissingPermission")
     private fun rebuildGattServerIfNeeded() {
+        val previous = serviceRegistration.clear()
         if (!hasConnectPermission()) return
-        serviceRegistration.clear()?.close()
+        previous?.close()
         if (isAdvertising) {
             buildAndAddGattServer()
         }
     }
 
     @SuppressLint("MissingPermission")
+    @Synchronized
     private fun buildAndAddGattServer(): Boolean {
         if (!hasConnectPermission()) {
             emitConstraint("permission_denied", "Missing BLUETOOTH_CONNECT permission", requiredAction = "grant_permission")
@@ -1153,12 +1181,15 @@ public class BarnardEngine(private val appContext: Context) {
      * A cache hit returns the same array instance; callers must not mutate it.
      */
     @Synchronized
-    private fun computePayload(nowMs: Long): ByteArray {
+    private fun computePayload(nowMs: Long): ByteArray = reporterSnapshot(nowMs).payload
+
+    @Synchronized
+    private fun reporterSnapshot(nowMs: Long): CachedReporterPayload {
         val enin = currentEnin(nowMs)
         val tek = currentTek
         val cached = cachedReporterPayload
         if (cached != null && cached.enin == enin && cached.tek.contentEquals(tek)) {
-            return cached.payload
+            return cached
         }
 
         val rpik = BarnardCrypto.deriveRpik(tek)
@@ -1167,8 +1198,7 @@ public class BarnardEngine(private val appContext: Context) {
         val payload = ByteArray(17)
         payload[0] = (formatVersion and 0xFF).toByte()
         System.arraycopy(rpi, 0, payload, 1, 16)
-        cachedReporterPayload = CachedReporterPayload(enin, tek.copyOf(), payload)
-        return payload
+        return CachedReporterPayload(enin, tek.copyOf(), payload).also { cachedReporterPayload = it }
     }
 
     // MARK: - Event Emission
@@ -1316,8 +1346,8 @@ public class BarnardEngine(private val appContext: Context) {
         val version = payloadBytes[0].toInt() and 0xFF
 
         // Atomic reporter snapshot at the observation timestamp.
-        val reporterPayload = computePayload(timestampMs)
-        val enin = currentEnin(timestampMs).toLong()
+        val reporter = reporterSnapshot(timestampMs)
+        val enin = reporter.enin.toLong()
 
         val resolvedDebugLocalName = if (isDebugBuild()) debugLocalName else null
 
@@ -1326,7 +1356,7 @@ public class BarnardEngine(private val appContext: Context) {
             rssi = rssi,
             formatVersion = version,
             rpid = payloadBytes.toHex(),
-            reporterRpid = reporterPayload.toHex(),
+            reporterRpid = reporter.payload.toHex(),
             detectedDisplayId = detectedDisplayIdHex,
             enin = enin,
             debugLocalName = resolvedDebugLocalName,
@@ -1339,14 +1369,14 @@ public class BarnardEngine(private val appContext: Context) {
         val peer = knownPeers[address] ?: return
 
         // Atomic reporter snapshot (same contract as DetectionEvent).
-        val reporterPayload = computePayload(timestampMs)
-        val enin = currentEnin(timestampMs).toLong()
+        val reporter = reporterSnapshot(timestampMs)
+        val enin = reporter.enin.toLong()
 
         val update = BarnardRssiUpdateEvent(
             timestampMs = timestampMs,
             rssi = rssi,
             rpid = peer.rpid.toHex(),
-            reporterRpid = reporterPayload.toHex(),
+            reporterRpid = reporter.payload.toHex(),
             enin = enin,
             detectedDisplayId = peer.detectedDisplayId,
             debugLocalName = if (isDebugBuild()) peer.debugLocalName else null,
@@ -1490,7 +1520,7 @@ public class BarnardEngine(private val appContext: Context) {
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartFailure(errorCode: Int) {
             emitError("advertise_failed", "errorCode=$errorCode", recoverable = true)
-            isAdvertising = false
+            clearAdvertiseState()
             emitState("advertise_failed")
         }
 
@@ -1506,9 +1536,11 @@ public class BarnardEngine(private val appContext: Context) {
     private fun createScanCallback(): ScanCallback {
         return object : ScanCallback() {
             override fun onScanFailed(errorCode: Int) {
+                if (scanCallback !== this) return
                 Log.e(TAG, "onScanFailed: errorCode=$errorCode")
                 emitError("scan_failed", "errorCode=$errorCode", recoverable = true)
                 isScanning = false
+                resetPeerDiscoveryState("scan_failed")
                 emitState("scan_failed")
             }
 
@@ -1610,33 +1642,34 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - Connection Queue
 
-    private fun enqueueConnect(device: BluetoothDevice) {
+    private fun enqueueConnect(device: BluetoothDevice, eventInfoOnly: Boolean = false) {
         val address = device.address ?: return
         val nowMs = System.currentTimeMillis()
-        if (isResolutionBackedOff(address, nowMs)) {
+        if (!eventInfoOnly && isResolutionBackedOff(address, nowMs)) {
             emitResolutionBackoff(address, nowMs)
             return
         }
-        if (connectQueue.any { it.address == address }) return
+        if (connectQueue.any { it.device.address == address }) return
         if (activeGatt?.device?.address == address) return
 
         if (connectQueue.size >= maxConnectQueue) {
             emitDebug("warn", "connect_queue_full", mapOf("max" to maxConnectQueue))
             return
         }
-        connectQueue.add(device)
+        connectQueue.add(ConnectRequest(device, eventInfoOnly))
         pumpConnectQueue()
     }
 
     @SuppressLint("MissingPermission")
     private fun pumpConnectQueue() {
         if (activeGatt != null) return
-        val device = connectQueue.removeFirstOrNull() ?: return
+        val request = connectQueue.removeFirstOrNull() ?: return
+        val device = request.device
         val nowMs = System.currentTimeMillis()
         val key = device.address ?: ""
         val last = lastConnectAttemptAtMs[key]
         if (last != null && nowMs - last < cooldownPerPeerMs) {
-            connectQueue.add(device)
+            connectQueue.add(request)
             val remainingMs = cooldownPerPeerMs - (nowMs - last)
             mainHandler.postDelayed({ pumpConnectQueue() }, remainingMs + 50)
             return
@@ -1645,8 +1678,15 @@ public class BarnardEngine(private val appContext: Context) {
             emitConstraint("permission_denied", "Missing BLUETOOTH_CONNECT permission", requiredAction = "grant_permission")
             return
         }
+        if (!eventInfoRetryBudget.canConnect(key, nowMs, request.eventInfoOnly)) {
+            pumpConnectQueue()
+            return
+        }
         lastConnectAttemptAtMs[key] = nowMs
-        peripheralReadValues[key] = GattReadValues()
+        peripheralReadValues[key] = GattReadValues(
+            eventInfoAttempt = eventInfoRetryBudget.beginAttempt(key, nowMs),
+            eventInfoOnly = request.eventInfoOnly,
+        )
 
         val startedAt = android.os.SystemClock.uptimeMillis()
         val gatt =
@@ -1658,7 +1698,12 @@ public class BarnardEngine(private val appContext: Context) {
             }
         activeGatt = gatt
         emitDebug("trace", "connect_attempt", mapOf("address" to device.address))
-        if (gatt != null) armConnectWatchdog(gatt, key, startedAt)
+        if (gatt != null) {
+            armConnectWatchdog(gatt, key, startedAt)
+        } else {
+            endGattAttempt(key)
+            pumpConnectQueue()
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -1703,6 +1748,7 @@ public class BarnardEngine(private val appContext: Context) {
         extra: Map<String, Any?> = emptyMap()
     ) {
         if (address.isEmpty()) return
+        if (peripheralReadValues[address]?.eventInfoOnly == true) return
         val backoffMs = if (recoverable) resolutionFailureBackoffMs else resolutionRejectedBackoffMs
         // A disconnect error after a refused RPID must not shorten its backoff.
         val now = System.currentTimeMillis()
@@ -1722,10 +1768,15 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - GATT Exchange Logic (Central, v2 flow)
 
+    private fun endGattAttempt(address: String) {
+        peripheralReadValues.remove(address) ?: return
+        eventInfoRetryBudget.endConnection(address, System.currentTimeMillis())
+    }
+
     @SuppressLint("MissingPermission")
     private fun finishConnection(gatt: BluetoothGatt) {
         val address = gatt.device?.address ?: ""
-        peripheralReadValues.remove(address)
+        endGattAttempt(address)
         lastDiscoveryNameById.remove(address)
         gatt.disconnect()
     }
@@ -1751,11 +1802,10 @@ public class BarnardEngine(private val appContext: Context) {
 
     private fun schedulePendingBoundaryRetry(address: String) {
         val device = pendingBoundaryRetryDevices.remove(address) ?: return
-        mainHandler.postDelayed(
-            {
-                if (isScanning) enqueueConnect(device)
-            },
-            BarnardCrypto.rpidBoundaryRetryDelayMs
+        mainHandler.postAtTime(
+            { if (isScanning) enqueueConnect(device) },
+            retryToken,
+            android.os.SystemClock.uptimeMillis() + BarnardCrypto.rpidBoundaryRetryDelayMs
         )
     }
 
@@ -1764,7 +1814,7 @@ public class BarnardEngine(private val appContext: Context) {
         if (activeGatt !== gatt) return
         cancelConnectWatchdog()
         val address = gatt.device.address
-        peripheralReadValues.remove(address)
+        endGattAttempt(address)
         lastDiscoveryNameById.remove(address)
         gatt.close()
         activeGatt = null
@@ -1780,7 +1830,7 @@ public class BarnardEngine(private val appContext: Context) {
             val values = peripheralReadValues[address]
             if (values?.waitingForDisplayId == true) {
                 emitDebug("warn", "gatt_b003_read_failed", mapOf("address" to address, "reason" to "timeout"))
-                completeGattExchange(gatt, releaseNow = true)
+                completeGattExchange(gatt, releaseNow = true, timedOut = true)
                 return
             }
             if (values?.waitingForEventInfo == true) {
@@ -1885,14 +1935,14 @@ public class BarnardEngine(private val appContext: Context) {
         @SuppressLint("MissingPermission")
         private fun readEventInfoAfterResolution(gatt: BluetoothGatt, svc: BluetoothGattService) {
             val address = gatt.device?.address ?: ""
+            if (peripheralReadValues[address]?.eventInfoAttempt != true) {
+                finishConnection(gatt)
+                return
+            }
             val eventInfoCh = svc.getCharacteristic(eventInfoCharUuid)
             if (eventInfoCh == null || !hasConnectPermission()) {
                 eventInfoRetryBudget.recordSemanticUnavailable(address)
                 emitDebug("info", "gatt_event_info_unavailable", mapOf("address" to address, "reason" to "missing"))
-                finishConnection(gatt)
-                return
-            }
-            if (!eventInfoRetryBudget.canStart(address, System.currentTimeMillis())) {
                 finishConnection(gatt)
                 return
             }
@@ -1908,12 +1958,11 @@ public class BarnardEngine(private val appContext: Context) {
             val device = gatt.device
             if (releaseNow) releaseConnection(gatt) else finishConnection(gatt)
             if (deadlineMs != null && device != null) {
-                mainHandler.postDelayed({
+                mainHandler.postAtTime({
                     if (isScanning) {
-                        lastConnectAttemptAtMs.remove(address)
-                        enqueueConnect(device)
+                        enqueueConnect(device, eventInfoOnly = true)
                     }
-                }, deadlineMs - nowMs)
+                }, retryToken, android.os.SystemClock.uptimeMillis() + (deadlineMs - nowMs))
             }
         }
 
@@ -1989,6 +2038,10 @@ public class BarnardEngine(private val appContext: Context) {
                 }
                 eventCodeHashCharUuid -> {
                     peripheralReadValues[address]?.eventCodeHash = value
+                    if (peripheralReadValues[address]?.eventInfoOnly == true) {
+                        readEventInfoAfterResolution(gatt, svc)
+                        return
+                    }
                     val matches = eventCodeHashMatches(value)
                     emitDebug("trace", "gatt_read_event_code_hash", mapOf(
                         "address" to address,
@@ -2069,7 +2122,7 @@ public class BarnardEngine(private val appContext: Context) {
             }
         }
 
-        private fun completeGattExchange(gatt: BluetoothGatt, releaseNow: Boolean = false) {
+        private fun completeGattExchange(gatt: BluetoothGatt, releaseNow: Boolean = false, timedOut: Boolean = false) {
             val address = gatt.device?.address ?: ""
             val values = peripheralReadValues[address]
 
@@ -2086,6 +2139,8 @@ public class BarnardEngine(private val appContext: Context) {
                     beaconChain = beaconChain,
                 )
                 if (stablePeerEnin == null) {
+                    // A fresh ENIN requires another exchange before B005 can be read.
+                    if (!timedOut && values.eventInfoAttempt) eventInfoRetryBudget.releaseUnreadAttempt(address)
                     emitDebug("warn", "gatt_rpid_read_crossed_enin_boundary", mapOf(
                         "address" to address,
                         "startedAtMs" to values.rpidReadStartedAtMs,
@@ -2148,10 +2203,7 @@ public class BarnardEngine(private val appContext: Context) {
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             val address = device.address ?: return
             synchronized(eventInfoStateLock) {
-                eventInfoSnapshots.keys.removeAll { it.startsWith("$address:") }
-                if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    eventInfoConnectionEpochs[address] = (eventInfoConnectionEpochs[address] ?: 0L) + 1L
-                }
+                if (serviceRegistration.owns(server)) eventInfoSnapshots.remove(address)
             }
         }
 
@@ -2161,8 +2213,8 @@ public class BarnardEngine(private val appContext: Context) {
             requestId: Int,
             offset: Int,
             characteristic: BluetoothGattCharacteristic
-        ) {
-            if (!serviceRegistration.owns(server)) return
+        ): Unit = synchronized(this@BarnardEngine) {
+            if (!serviceRegistration.owns(server)) return@synchronized
 
             when (characteristic.uuid) {
                 rpidCharUuid -> {
@@ -2188,7 +2240,7 @@ public class BarnardEngine(private val appContext: Context) {
                         emitDebug("trace", "gatt_reject_display_id_read", mapOf(
                             "reason" to "not_joined_to_event"
                         ))
-                        return
+                        return@synchronized
                     }
 
                     // v2: event-scoped 4-byte SHA256(TEK)[0:4].
@@ -2249,15 +2301,16 @@ public class BarnardEngine(private val appContext: Context) {
 
     @SuppressLint("MissingPermission")
     private fun respondEventInfoRead(server: BluetoothGattServer, device: BluetoothDevice, requestId: Int, offset: Int) {
-        data class Outcome(val status: Int, val value: ByteArray?)
+        data class Outcome(val status: Int, val value: ByteArray?, val snapshot: EventInfoSnapshot? = null)
+        val key = device.address ?: ""
         // Own value vs relayed value is decided here, outside the lock's
         // snapshot bookkeeping, because it advances the relay first.
         val offsetZeroValue = if (offset == 0) eventInfoValueForRead() else null
         val outcome = synchronized(eventInfoStateLock) {
-            val now = System.currentTimeMillis()
-            eventInfoSnapshots.entries.removeIf { now - it.value.lastRequestAtMs > 30_000L }
-            val address = device.address ?: ""
-            val key = "$address:${eventInfoConnectionEpochs[address] ?: 0L}"
+            val now = android.os.SystemClock.elapsedRealtime()
+            eventInfoSnapshots[key]?.let {
+                if (now - it.lastRequestAtMs >= 30_000L) eventInfoSnapshots.remove(key)
+            }
             if (offset == 0) {
                 if (offsetZeroValue == null) {
                     return@synchronized Outcome(BluetoothGatt.GATT_READ_NOT_PERMITTED, null)
@@ -2273,15 +2326,27 @@ public class BarnardEngine(private val appContext: Context) {
                 return@synchronized Outcome(BluetoothGatt.GATT_INVALID_OFFSET, null)
             }
             val slice = if (offset == snapshot.value.size) ByteArray(0) else snapshot.value.copyOfRange(offset, snapshot.value.size)
-            if (offset == snapshot.value.size) eventInfoSnapshots.remove(key) else snapshot.lastRequestAtMs = now
-            Outcome(BluetoothGatt.GATT_SUCCESS, slice)
+            snapshot.expiry?.let { mainHandler.removeCallbacks(it) }
+            if (offset == snapshot.value.size) {
+                eventInfoSnapshots.remove(key)
+            } else {
+                snapshot.lastRequestAtMs = now
+                val expiry = object : Runnable {
+                    override fun run() {
+                        synchronized(eventInfoStateLock) {
+                            if (eventInfoSnapshots[key]?.expiry === this) eventInfoSnapshots.remove(key)
+                        }
+                    }
+                }
+                snapshot.expiry = expiry
+                mainHandler.postDelayed(expiry, 30_000L)
+            }
+            Outcome(BluetoothGatt.GATT_SUCCESS, slice, snapshot)
         }
         val responseSent = server.sendResponse(device, requestId, outcome.status, offset, outcome.value)
         if (shouldDiscardEventInfoSnapshotAfterResponse(outcome.status, responseSent)) {
-            val address = device.address ?: ""
-            val key = "$address:${eventInfoConnectionEpochs[address] ?: 0L}"
             synchronized(eventInfoStateLock) {
-                eventInfoSnapshots.remove(key)
+                if (eventInfoSnapshots[key] === outcome.snapshot) eventInfoSnapshots.remove(key)
             }
         }
     }

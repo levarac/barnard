@@ -141,6 +141,7 @@ internal class BarnardController(
     private val connectQueue: ArrayDeque<BluetoothDevice> = ArrayDeque()
     private val lastConnectAttemptAtMs: MutableMap<String, Long> = mutableMapOf()
     private val resolutionBackoffUntilMs: MutableMap<String, Long> = mutableMapOf()
+    private val retryToken = Any()
     private val pendingBoundaryRetryDevices: MutableMap<String, BluetoothDevice> = mutableMapOf()
     private val boundaryRetryBudget = BarnardV2Policy.BoundaryRetryBudget()
     @Volatile private var activeGatt: BluetoothGatt? = null
@@ -381,13 +382,15 @@ internal class BarnardController(
 
     private fun joinEvent(code: String) {
         resetPeerDiscoveryState("join_event")
-        eventCode = code
-        prefs.edit().putString("eventCode", code).apply()
-
         val deviceSecret = getOrCreateDeviceSecret()
-        currentTek = BarnardCrypto.deriveTekForEvent(deviceSecret, code)
-
-        rebuildGattServerIfNeeded()
+        val nextTek = BarnardCrypto.deriveTekForEvent(deviceSecret, code)
+        synchronized(this) {
+            eventCode = code
+            cachedReporterPayload = null
+            currentTek = nextTek
+            rebuildGattServerIfNeeded()
+            prefs.edit().putString("eventCode", code).apply()
+        }
 
         emitState("join_event")
         emitDebug("info", "join_event", mapOf(
@@ -398,13 +401,15 @@ internal class BarnardController(
 
     private fun leaveEvent() {
         resetPeerDiscoveryState("leave_event")
-        eventCode = null
-        prefs.edit().remove("eventCode").apply()
-
         val deviceSecret = getOrCreateDeviceSecret()
-        currentTek = BarnardCrypto.deriveTekForAnonymous(deviceSecret)
-
-        rebuildGattServerIfNeeded()
+        val nextTek = BarnardCrypto.deriveTekForAnonymous(deviceSecret)
+        synchronized(this) {
+            eventCode = null
+            cachedReporterPayload = null
+            currentTek = nextTek
+            rebuildGattServerIfNeeded()
+            prefs.edit().remove("eventCode").apply()
+        }
 
         emitState("leave_event")
         emitDebug("info", "leave_event", null)
@@ -414,18 +419,20 @@ internal class BarnardController(
         get() = eventCode != null
 
     private fun configure(args: Map<*, *>) {
-        eninMode = when (args["eninMode"] as? String) {
-            "beaconSlot" -> BarnardCrypto.EninMode.BEACON_SLOT
-            else -> BarnardCrypto.EninMode.FIXED_LENGTH
-        }
-        eninSeconds = ((args["eninSeconds"] as? Number)?.toLong() ?: 300L).coerceIn(12L, 3600L)
+        synchronized(this) {
+            eninMode = when (args["eninMode"] as? String) {
+                "beaconSlot" -> BarnardCrypto.EninMode.BEACON_SLOT
+                else -> BarnardCrypto.EninMode.FIXED_LENGTH
+            }
+            eninSeconds = ((args["eninSeconds"] as? Number)?.toLong() ?: 300L).coerceIn(12L, 3600L)
 
-        val chain = args["beaconChain"] as? Map<*, *>
-        beaconChain = BarnardCrypto.BeaconChainConfig(
-            chainId = chain?.get("chainId") as? String ?: "mainnet",
-            genesisUnixSeconds = (chain?.get("genesisUnixSeconds") as? Number)?.toLong() ?: 1606824023L,
-            slotSeconds = (chain?.get("slotSeconds") as? Number)?.toLong() ?: 12L,
-        )
+            val chain = args["beaconChain"] as? Map<*, *>
+            beaconChain = BarnardCrypto.BeaconChainConfig(
+                chainId = chain?.get("chainId") as? String ?: "mainnet",
+                genesisUnixSeconds = (chain?.get("genesisUnixSeconds") as? Number)?.toLong() ?: 1606824023L,
+                slotSeconds = (chain?.get("slotSeconds") as? Number)?.toLong() ?: 12L,
+            )
+        }
 
         (args["eventCode"] as? String)?.let { code ->
             if (code.isNotEmpty() && code != eventCode) joinEvent(code)
@@ -542,7 +549,8 @@ internal class BarnardController(
         emitDebug("info", "scan_stop", null)
     }
 
-    private fun resetPeerDiscoveryState(reason: String) {
+    private fun resetPeerDiscoveryState(reason: String): Unit = synchronized(gattCallback) {
+        mainHandler.removeCallbacksAndMessages(retryToken)
         connectQueue.clear()
         activeGatt?.close()
         activeGatt = null
@@ -642,6 +650,12 @@ internal class BarnardController(
         if (hasAdvertisePermission()) {
             adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback)
         }
+        clearAdvertiseState()
+        emitState("advertise_stop")
+        emitDebug("info", "advertise_stop", null)
+    }
+
+    private fun clearAdvertiseState() {
         if (BuildConfig.DEBUG) {
             val original = debugOriginalName
             if (original != null && adapter?.name != original) {
@@ -651,8 +665,6 @@ internal class BarnardController(
         }
         isAdvertising = false
         serviceRegistration.clear()?.close()
-        emitState("advertise_stop")
-        emitDebug("info", "advertise_stop", null)
     }
 
     // MARK: - GATT Server (v2)
@@ -663,14 +675,16 @@ internal class BarnardController(
 
     @SuppressLint("MissingPermission")
     private fun rebuildGattServerIfNeeded() {
+        val previous = serviceRegistration.clear()
         if (!hasConnectPermission()) return
-        serviceRegistration.clear()?.close()
+        previous?.close()
         if (isAdvertising) {
             buildAndAddGattServer()
         }
     }
 
     @SuppressLint("MissingPermission")
+    @Synchronized
     private fun buildAndAddGattServer(): Boolean {
         if (!hasConnectPermission()) {
             emitConstraint("permission_denied", "Missing BLUETOOTH_CONNECT permission", requiredAction = "grant_permission")
@@ -724,13 +738,16 @@ internal class BarnardController(
      * and RPI from the same timestamp.
      */
     @Synchronized
-    private fun computePayload(nowMs: Long): ByteArray {
+    private fun computePayload(nowMs: Long): ByteArray = reporterSnapshot(nowMs).payload
+
+    @Synchronized
+    private fun reporterSnapshot(nowMs: Long): CachedReporterPayload {
         val enin = currentEnin(nowMs)
         val tek = currentTek
         val tekHash = tek.contentHashCode()
         val cached = cachedReporterPayload
         if (cached != null && cached.enin == enin && cached.tekHash == tekHash) {
-            return cached.payload
+            return cached
         }
 
         val rpik = BarnardCrypto.deriveRpik(tek)
@@ -739,8 +756,7 @@ internal class BarnardController(
         val payload = ByteArray(17)
         payload[0] = (formatVersion and 0xFF).toByte()
         System.arraycopy(rpi, 0, payload, 1, 16)
-        cachedReporterPayload = CachedReporterPayload(enin, tekHash, payload)
-        return payload
+        return CachedReporterPayload(enin, tekHash, payload).also { cachedReporterPayload = it }
     }
 
     // MARK: - Event Emission
@@ -797,8 +813,8 @@ internal class BarnardController(
         val version = payloadBytes[0].toInt() and 0xFF
 
         // Atomic reporter snapshot at the observation timestamp.
-        val reporterPayload = computePayload(timestampMs)
-        val enin = currentEnin(timestampMs).toLong()
+        val reporter = reporterSnapshot(timestampMs)
+        val enin = reporter.enin.toLong()
 
         val payload = mutableMapOf<String, Any?>(
             "type" to "detection",
@@ -806,7 +822,7 @@ internal class BarnardController(
             "transport" to "ble",
             "formatVersion" to version,
             "rpid" to payloadBytes.toHex(),
-            "reporterRpid" to reporterPayload.toHex(),
+            "reporterRpid" to reporter.payload.toHex(),
             "detectedDisplayId" to detectedDisplayIdHex,
             "enin" to enin,
             "rssi" to rssi,
@@ -826,14 +842,14 @@ internal class BarnardController(
         val peer = knownPeers[address] ?: return
 
         // Atomic reporter snapshot (same contract as DetectionEvent).
-        val reporterPayload = computePayload(timestampMs)
-        val enin = currentEnin(timestampMs).toLong()
+        val reporter = reporterSnapshot(timestampMs)
+        val enin = reporter.enin.toLong()
 
         val payload = mutableMapOf<String, Any?>(
             "type" to "rssi_update",
             "timestamp" to BarnardIso8601.fromMs(timestampMs),
             "rpid" to peer.rpid.toHex(),
-            "reporterRpid" to reporterPayload.toHex(),
+            "reporterRpid" to reporter.payload.toHex(),
             "enin" to enin,
             "rssi" to rssi,
         )
@@ -1043,7 +1059,7 @@ internal class BarnardController(
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartFailure(errorCode: Int) {
             emitError("advertise_failed", "errorCode=$errorCode", recoverable = true)
-            isAdvertising = false
+            clearAdvertiseState()
             emitState("advertise_failed")
         }
 
@@ -1059,9 +1075,11 @@ internal class BarnardController(
     private fun createScanCallback(): ScanCallback {
         return object : ScanCallback() {
             override fun onScanFailed(errorCode: Int) {
+                if (scanCallback !== this) return
                 Log.e(TAG, "onScanFailed: errorCode=$errorCode")
                 emitError("scan_failed", "errorCode=$errorCode", recoverable = true)
                 isScanning = false
+                resetPeerDiscoveryState("scan_failed")
                 emitState("scan_failed")
             }
 
@@ -1307,11 +1325,10 @@ internal class BarnardController(
 
     private fun schedulePendingBoundaryRetry(address: String) {
         val device = pendingBoundaryRetryDevices.remove(address) ?: return
-        mainHandler.postDelayed(
-            {
-                if (isScanning) enqueueConnect(device)
-            },
-            BarnardCrypto.rpidBoundaryRetryDelayMs
+        mainHandler.postAtTime(
+            { if (isScanning) enqueueConnect(device) },
+            retryToken,
+            android.os.SystemClock.uptimeMillis() + BarnardCrypto.rpidBoundaryRetryDelayMs
         )
     }
 
@@ -1636,8 +1653,8 @@ internal class BarnardController(
             requestId: Int,
             offset: Int,
             characteristic: BluetoothGattCharacteristic
-        ) {
-            if (!serviceRegistration.owns(server)) return
+        ): Unit = synchronized(this@BarnardController) {
+            if (!serviceRegistration.owns(server)) return@synchronized
 
             when (characteristic.uuid) {
                 rpidCharUuid -> {
@@ -1663,7 +1680,7 @@ internal class BarnardController(
                         emitDebug("trace", "gatt_reject_display_id_read", mapOf(
                             "reason" to "not_joined_to_event"
                         ))
-                        return
+                        return@synchronized
                     }
 
                     // v2: event-scoped 4-byte SHA256(TEK)[0:4].

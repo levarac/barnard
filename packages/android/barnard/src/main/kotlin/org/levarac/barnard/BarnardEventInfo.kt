@@ -200,7 +200,7 @@ public class BarnardEventInfoDiscoverySession(startedAtMs: Long) {
     @Synchronized
     public fun observe(info: BarnardEventInfo, nowMs: Long): BarnardEventInfoDiscoveryObservation {
         if (nowMs - startedAtMs >= 300_000L) {
-            startedAtMs = nowMs
+            startedAtMs += (nowMs - startedAtMs) / 300_000L * 300_000L
             namesByHash.clear()
             additionalNamesOmitted = false
             additionalEventsOmitted = false
@@ -231,19 +231,46 @@ public class BarnardEventInfoRetryBudget {
     private val attempts = mutableMapOf<String, Int>()
     private val retryAfterMs = mutableMapOf<String, Long>()
     private val semanticUnavailable = mutableSetOf<String>()
-    private val lastSeenMs = mutableMapOf<String, Long>()
+    private var startedAtMs: Long? = null
+    private val pending = mutableSetOf<String>()
 
     @Synchronized
     public fun canStart(peer: String, nowMs: Long): Boolean {
         prune(nowMs)
-        lastSeenMs[peer] = nowMs
-        return peer !in semanticUnavailable && (attempts[peer] ?: 0) < 2 && nowMs >= (retryAfterMs[peer] ?: 0L)
+        return peer !in pending && peer !in semanticUnavailable &&
+            (attempts[peer] ?: 0) < 2 && nowMs >= (retryAfterMs[peer] ?: 0L)
+    }
+
+    @Synchronized
+    internal fun beginAttempt(peer: String, nowMs: Long): Boolean {
+        if (!canStart(peer, nowMs)) return false
+        pending.add(peer)
+        return true
+    }
+
+    @Synchronized
+    internal fun retryDue(peer: String, nowMs: Long): Boolean =
+        canStart(peer, nowMs) && peer in retryAfterMs
+
+    internal fun canConnect(peer: String, nowMs: Long, eventInfoOnly: Boolean = false): Boolean =
+        !eventInfoOnly || retryDue(peer, nowMs)
+
+    @Synchronized
+    internal fun releaseUnreadAttempt(peer: String) {
+        pending.remove(peer)
+    }
+
+    @Synchronized
+    internal fun endConnection(peer: String, nowMs: Long) {
+        prune(nowMs)
+        if (!pending.remove(peer)) return
+        recordRecoverableFailure(peer, nowMs)
     }
 
     @Synchronized
     public fun recordRecoverableFailure(peer: String, nowMs: Long): Long? {
         prune(nowMs)
-        lastSeenMs[peer] = nowMs
+        pending.remove(peer)
         val count = (attempts[peer] ?: 0) + 1
         attempts[peer] = count
         if (count >= 2) return null
@@ -254,7 +281,7 @@ public class BarnardEventInfoRetryBudget {
     @Synchronized
     public fun recordSuccessfulAttempt(peer: String, nowMs: Long) {
         prune(nowMs)
-        lastSeenMs[peer] = nowMs
+        pending.remove(peer)
         attempts[peer] = (attempts[peer] ?: 0) + 1
         retryAfterMs.remove(peer)
     }
@@ -262,28 +289,34 @@ public class BarnardEventInfoRetryBudget {
     @Synchronized
     public fun recordSemanticUnavailable(peer: String, nowMs: Long = System.currentTimeMillis()) {
         prune(nowMs)
-        lastSeenMs[peer] = nowMs
+        pending.remove(peer)
         semanticUnavailable += peer
     }
 
     @Synchronized
     public fun clear(peer: String) {
+        pending.remove(peer)
         attempts.remove(peer)
         retryAfterMs.remove(peer)
         semanticUnavailable.remove(peer)
-        lastSeenMs.remove(peer)
     }
 
     @Synchronized
-    public fun clearAll() {
+    public fun clearAll() = reset(null)
+
+    @Synchronized
+    internal fun reset(nowMs: Long?) {
+        pending.clear()
         attempts.clear()
         retryAfterMs.clear()
         semanticUnavailable.clear()
-        lastSeenMs.clear()
+        startedAtMs = nowMs
     }
 
     private fun prune(nowMs: Long) {
-        val stalePeers = lastSeenMs.filterValues { seenAt -> nowMs >= seenAt && nowMs - seenAt >= 300_000L }.keys
-        stalePeers.forEach(::clear)
+        val start = startedAtMs ?: nowMs.also { startedAtMs = it }
+        if (nowMs - start >= 300_000L) {
+            reset(start + (nowMs - start) / 300_000L * 300_000L)
+        }
     }
 }
