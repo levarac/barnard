@@ -256,6 +256,11 @@ public class BarnardEventInfoRetryBudget {
         !eventInfoOnly || retryDue(peer, nowMs)
 
     @Synchronized
+    internal fun releaseUnreadAttempt(peer: String) {
+        pending.remove(peer)
+    }
+
+    @Synchronized
     internal fun endConnection(peer: String, nowMs: Long) {
         prune(nowMs)
         if (!pending.remove(peer)) return

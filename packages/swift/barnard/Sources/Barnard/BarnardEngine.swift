@@ -1386,7 +1386,7 @@ public final class BarnardEngine: NSObject {
   func resolveGattTimeout(_ id: UUID, values: PeripheralGattValues) -> Bool {
     if values.waitingForDisplayId {
       emitDebug(level: "warn", name: "gatt_b003_read_failed", data: ["id": id.uuidString, "reason": "timeout"])
-      return resolveGattRpid(id, values: values)
+      return resolveGattRpid(id, values: values, timedOut: true)
     }
     // B005 shares the deadline and cannot change an already resolved or refused RPID.
     if values.rpid == nil {
@@ -1543,7 +1543,7 @@ public final class BarnardEngine: NSObject {
   }
 
   // A read spanning two ENINs needs a fresh exchange.
-  func resolveGattRpid(_ id: UUID, values: PeripheralGattValues) -> Bool {
+  func resolveGattRpid(_ id: UUID, values: PeripheralGattValues, timedOut: Bool = false) -> Bool {
     if let rpidData = values.rpid {
       let rssi = discoveredRssi[id] ?? 0
       let completedAt = values.rpidReadCompletedAt ?? Date()
@@ -1554,6 +1554,8 @@ public final class BarnardEngine: NSObject {
         eninSeconds: eninSeconds,
         beaconChain: beaconChain
       ) else {
+        // A fresh ENIN requires another exchange before B005 can be read.
+        if !timedOut && values.eventInfoAttempt { eventInfoRetryBudget.releaseUnreadAttempt(id) }
         emitDebug(level: "warn", name: "gatt_rpid_read_crossed_enin_boundary", data: [
           "id": id.uuidString,
           "startedAt": (values.rpidReadStartedAt ?? completedAt).timeIntervalSince1970,

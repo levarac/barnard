@@ -240,6 +240,28 @@ internal class BarnardGattExchangeTest {
 
     @Test
     @Suppress("UNCHECKED_CAST")
+    fun boundaryRetryCanReadEventInfoAndRetainsPreviousFailure() {
+        rejectRead("eventInfoCharUuid")
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        val pending = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        values.getDeclaredField("rpid").apply { isAccessible = true }.set(pending, ByteArray(17) { 1 })
+        values.getDeclaredField("rpidReadStartedAtMs").apply { isAccessible = true }.set(pending, 1_799_000L)
+        values.getDeclaredField("rpidReadCompletedAtMs").apply { isAccessible = true }.set(pending, 1_800_000L)
+        reads[device.address] = pending
+        val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
+        val now = System.currentTimeMillis()
+        budget.recordRecoverableFailure(device.address, now - 31_000)
+        assertTrue(budget.beginAttempt(device.address, now))
+        callback.onCharacteristicRead(gatt, characteristic("displayIdCharUuid").apply { setValue(ByteArray(4)) }, BluetoothGatt.GATT_SUCCESS)
+        assertTrue((field("pendingBoundaryRetryDevices").get(controller) as Map<*, *>).containsKey(device.address))
+        assertTrue(budget.beginAttempt(device.address, now + 1_000))
+        budget.recordSuccessfulAttempt(device.address, now + 1_000)
+        assertTrue(!budget.canStart(device.address, now + 60_000))
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
     fun resetCancelsBoundaryRetryEvenWhenScanRestarts() {
         val pending = field("pendingBoundaryRetryDevices").get(controller) as MutableMap<String, android.bluetooth.BluetoothDevice>
         pending[device.address] = device

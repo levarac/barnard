@@ -123,6 +123,28 @@ final class BarnardEngineB002ReadResponseTests: XCTestCase {
 }
 
 final class BarnardEngineGattTests: XCTestCase {
+  func testBoundaryRetryCanReadEventInfoAndRetainsPreviousFailure() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let budget = try XCTUnwrap(Mirror(reflecting: engine).children.first {
+      $0.label == "eventInfoRetryBudget"
+    }?.value as? BarnardEventInfoRetryBudget)
+    let peer = UUID()
+    let now = Date().timeIntervalSince1970
+    budget.recordRecoverableFailure(peer, now: now - 31)
+    XCTAssertTrue(budget.beginAttempt(peer, now: now))
+    let values = BarnardEngine.PeripheralGattValues(
+      rpid: Data(repeating: 1, count: 17),
+      rpidReadStartedAt: Date(timeIntervalSince1970: 1799),
+      rpidReadCompletedAt: Date(timeIntervalSince1970: 1800),
+      eventInfoAttempt: true
+    )
+    XCTAssertFalse(engine.resolveGattRpid(peer, values: values))
+    budget.endConnection(peer, now: now)
+    XCTAssertTrue(budget.beginAttempt(peer, now: now + 1))
+    budget.recordSuccessfulAttempt(peer, now: now + 1)
+    XCTAssertFalse(budget.canStart(peer, now: now + 60))
+  }
+
   func testRefusedRpidIsNotCachedAndUsesRejectedBackoff() {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     let id = UUID()

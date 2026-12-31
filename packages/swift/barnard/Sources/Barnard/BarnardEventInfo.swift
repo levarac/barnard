@@ -270,6 +270,9 @@ public final class BarnardEventInfoRetryBudget {
   func canConnect(_ peer: UUID, now: TimeInterval, eventInfoOnly: Bool = false) -> Bool {
     !eventInfoOnly || retryDue(peer, now: now)
   }
+  func releaseUnreadAttempt(_ peer: UUID) {
+    synchronized { _ = pending.remove(peer) }
+  }
   func endConnection(_ peer: UUID, now: TimeInterval) {
     synchronized {
       prune(now: now)
