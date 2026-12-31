@@ -227,7 +227,7 @@ def main() -> int:
         for variant in unbinding_record.get("oneOf", [])
         if isinstance(variant, dict)
     }
-    if actual_variant_refs != expected_variant_refs:
+    if len(unbinding_record.get("oneOf", [])) != 2 or actual_variant_refs != expected_variant_refs:
         failures.append("account-unbinding record does not define both signer variants")
 
     record_expectations = [

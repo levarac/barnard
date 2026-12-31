@@ -1,4 +1,6 @@
+import json
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,3 +33,19 @@ class SchemaChecks(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(str(root), result.stderr)
+
+    def test_wallet_rejects_duplicate_branch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "scripts/check-wallet-binding-schema.py"
+            script.parent.mkdir()
+            shutil.copyfile(SCRIPTS / script.name, script)
+            path = Path("schema/barnard/v1/wallet-binding.schema.json")
+            (root / path).parent.mkdir(parents=True)
+            schema = json.loads((SCRIPTS.parent / path).read_text())
+            variants = schema["$defs"]["AccountUnbindingRecord"]["oneOf"]
+            variants.append(variants[0])
+            (root / path).write_text(json.dumps(schema))
+            result = subprocess.run([sys.executable, script], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("signer variants", result.stderr)
