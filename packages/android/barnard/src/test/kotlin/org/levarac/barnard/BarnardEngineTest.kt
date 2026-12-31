@@ -14,6 +14,28 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
+
+@Implements(Activity::class)
+internal class PermissionActivityShadow {
+    var acceptedCode: Int? = null
+    private var first = true
+
+    @Implementation
+    fun shouldShowRequestPermissionRationale(permission: String): Boolean = false
+
+    @Implementation
+    fun requestPermissions(permissions: Array<String>, requestCode: Int) {
+        if (first) {
+            first = false
+            throw IllegalStateException("Request refused")
+        }
+        acceptedCode = requestCode
+    }
+}
 
 /**
  * [BarnardEngine] persists TEK/eventCode state to `SharedPreferences` under
@@ -160,6 +182,30 @@ class BarnardEngineTest {
         val failed = result as? BarnardPermissionResult.Failed
             ?: throw AssertionError("expected Failed, got $result")
         assertEquals("E_NO_ACTIVITY", failed.error.code)
+    }
+
+    @Test
+    @Config(sdk = [28], shadows = [PermissionActivityShadow::class])
+    fun rejectedPermissionRequestCanBeRetried() {
+        val engine = BarnardEngine(newContext())
+        val activity = Activity()
+        engine.setActivity(activity)
+        val permission = android.Manifest.permission.ACCESS_FINE_LOCATION
+        var first: BarnardPermissionResult? = null
+        engine.requestPermissions { first = it }
+        val failure = first as? BarnardPermissionResult.Failed
+            ?: throw AssertionError("expected Failed, got $first")
+        assertEquals("E_REQUEST_PERMISSIONS", failure.error.code)
+        assertEquals(listOf(permission), engine.getPermissionStatus().requestablePermissions)
+
+        var retry: BarnardPermissionResult? = null
+        engine.requestPermissions { retry = it }
+        assertNull(retry)
+        val code = requireNotNull(Shadow.extract<PermissionActivityShadow>(activity).acceptedCode)
+        assertTrue(engine.onRequestPermissionsResult(
+            code, arrayOf(permission), intArrayOf(android.content.pm.PackageManager.PERMISSION_DENIED)
+        ))
+        assertTrue(retry is BarnardPermissionResult.Granted)
     }
 
     @Test

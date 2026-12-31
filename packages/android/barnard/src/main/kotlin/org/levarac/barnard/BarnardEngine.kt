@@ -754,8 +754,22 @@ public class BarnardEngine(private val appContext: Context) {
         }
 
         pendingPermissionCallback = callback
+        try {
+            currentActivity.requestPermissions(requestable.toTypedArray(), permissionRequestCode)
+        } catch (e: Exception) {
+            pendingPermissionCallback = null
+            callback(
+                BarnardPermissionResult.Failed(
+                    BarnardPermissionError(
+                        code = "E_REQUEST_PERMISSIONS",
+                        message = e.message ?: "Permission request failed",
+                        status = null,
+                    )
+                )
+            )
+            return
+        }
         markPermissionsRequested(requestable)
-        currentActivity.requestPermissions(requestable.toTypedArray(), permissionRequestCode)
     }
 
     /** Forward the hosting `Activity`'s `onRequestPermissionsResult` here. Returns `true` if handled. */
