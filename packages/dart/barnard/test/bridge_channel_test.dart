@@ -72,4 +72,52 @@ void main() {
     await result;
     expect(client.getDebugBuffer(), isEmpty);
   });
+
+  test("proof retains the hash sent to native across an await", () async {
+    final identity = await BarnardBleIdentity.create();
+    final hash = Uint8List(32)..first = 1;
+    String? sent;
+    messenger.setMockMethodCallHandler(const MethodChannel("barnard/identity"), (call) async {
+      sent = (call.arguments as Map)["eventIdHash"] as String;
+      return {
+        "rpi": "aa" * 16,
+        "signingPublicKey": "bb" * 33,
+        "r": "cc" * 32,
+        "s": "dd" * 32,
+        "v": 1,
+      };
+    });
+    final pending = identity.proveRpidOwnership(
+      eventCode: "event",
+      enin: 1,
+      eventIdHash: hash,
+    );
+    hash.first = 2;
+    final proof = await pending;
+    expect(proof.eventIdHash.first, 1);
+    expect(bytesToHex(proof.eventIdHash), sent);
+  });
+
+  test("proof lengths are checked before invoking native signing", () async {
+    final identity = await BarnardBleIdentity.create();
+    for (final length in [31, 33]) {
+      await expectLater(
+        identity.proveRpidOwnership(
+          eventCode: "event",
+          enin: 1,
+          eventIdHash: Uint8List(length),
+        ),
+        throwsArgumentError,
+      );
+    }
+    await expectLater(
+      identity.proveRpidOwnership(
+        eventCode: "event",
+        enin: 1,
+        eventIdHash: Uint8List(32),
+        challenge: Uint8List(65536),
+      ),
+      throwsArgumentError,
+    );
+  });
 }
