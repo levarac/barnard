@@ -194,4 +194,47 @@ internal class BarnardGattExchangeTest {
         server.gattServerCallback.onCharacteristicReadRequest(device, 2, 0, hash)
         assertTrue(server.responses.size == 1)
     }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun displayIdTimeoutKeepsDetectionAndFreesSlotAtOriginalDeadline() {
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        val pending = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        values.getDeclaredField("rpid").apply { isAccessible = true }.set(pending, ByteArray(17).apply { this[0] = 1 })
+        values.getDeclaredField("waitingForDisplayId").apply { isAccessible = true }.setBoolean(pending, true)
+        reads[device.address] = pending
+        field("activeGatt").set(controller, gatt)
+        val detections = mutableListOf<BarnardDetectionEvent>()
+        controller.onEvent = { if (it is BarnardEvent.Detection) detections.add(it.detection) }
+        armWatchdog()
+
+        val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        main.idleFor(7_999, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertSame(gatt, field("activeGatt").get(controller))
+        main.idleFor(1, java.util.concurrent.TimeUnit.MILLISECONDS)
+
+        assertNull(field("activeGatt").get(controller))
+        assertTrue(shadow.isClosed)
+        assertTrue(reads.isEmpty())
+        assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
+        assertNull(detections.single().detectedDisplayId)
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun refusedRpidStillAttemptsEventInfoRead() {
+        rejectRead("eventInfoCharUuid")
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        reads[device.address] = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        callback.onCharacteristicRead(gatt, characteristic("rpidCharUuid").apply { setValue(ByteArray(16)) }, BluetoothGatt.GATT_SUCCESS)
+
+        val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
+        val now = System.currentTimeMillis()
+        assertTrue(!budget.canStart(device.address, now))
+        assertTrue(budget.canStart(device.address, now + 30_000))
+        assertTrue((field("knownPeers").get(controller) as Map<*, *>).isEmpty())
+        assertTrue(shadow.isClosed)
+    }
 }
