@@ -370,6 +370,7 @@ public final class BarnardEngine: NSObject {
   private var relayEninSource: (any BarnardRelayEninSource)?
   private let relaySink = BarnardEngineRelaySink()
   private var participantRelay: BarnardParticipantRelay?
+  private var relayGeneration: UInt64 = 0
   private var relayTimer: DispatchSourceTimer?
   private var relayServedContainer: Data?
   private var relayLastServedDigest: Data?
@@ -400,6 +401,7 @@ public final class BarnardEngine: NSObject {
   private var resolutionBackoffUntil: [UUID: Date] = [:]
   private var boundaryRetryOverrides: Set<UUID> = []
   private var usedBoundaryRetryOverrides: Set<UUID> = []
+  // A synchronous host callback can stop and restart Scan before it returns.
   private var discoveryGeneration: UInt64 = 0
   private var pendingBoundaryRetryPeripherals: [UUID: CBPeripheral] = [:]
   private var activePeripheral: CBPeripheral?
@@ -912,6 +914,7 @@ public final class BarnardEngine: NSObject {
   /// envelope. `hostStop()` is terminal, so the instance is dropped and a
   /// later observation builds a fresh one that rechecks every guard.
   private func tearDownParticipantRelay(reason: String) {
+    relayGeneration &+= 1
     stopRelayTimer()
     guard let relay = participantRelay else { return }
     relayDecisionReason = reason
@@ -1416,6 +1419,7 @@ public final class BarnardEngine: NSObject {
       p.delegate = self
       manager.connect(p, options: nil)
       emitDebug(level: "trace", name: "connect_attempt", data: ["id": nextId.uuidString])
+      guard activePeripheral === p else { return }
       armConnectWatchdog(for: nextId)
       return
     }
@@ -1443,12 +1447,14 @@ public final class BarnardEngine: NSObject {
         "id": id.uuidString,
         "seconds": self.connectTimeoutSeconds,
       ])
+      guard self.activePeripheral === pinned else { return }
       self.handleGattTimeout(
         id,
         retryEventInfo: { self.retryEventInfoRead(for: pinned, reason: "timeout") },
         retryBoundary: { self.retryAfterRpidBoundaryCrossing(pinned) },
         finish: { self.finishConnection(pinned) }
       )
+      guard self.activePeripheral === pinned else { return }
       self.cancelledConnections.add(pinned)
       self.activePeripheral = nil
       self.schedulePendingBoundaryRetry(for: id)
@@ -1477,7 +1483,9 @@ public final class BarnardEngine: NSObject {
 
   func resolveGattTimeout(_ id: UUID, values: PeripheralGattValues) -> Bool {
     if values.waitingForDisplayId {
+      let generation = discoveryGeneration
       emitDebug(level: "warn", name: "gatt_b003_read_failed", data: ["id": id.uuidString, "reason": "timeout"])
+      guard generation == discoveryGeneration else { return true }
       return resolveGattRpid(id, values: values)
     }
     // B005 shares the deadline and cannot change an already resolved or refused RPID.
@@ -1693,6 +1701,7 @@ public final class BarnardEngine: NSObject {
       }
       let detectedDisplayId = values.detectedDisplayId?.hexString
       if BarnardV2Policy.isSupportedRpid(rpidData) {
+        let generation = discoveryGeneration
         emitDetection(
           timestamp: completedAt,
           rssi: rssi,
@@ -1700,6 +1709,7 @@ public final class BarnardEngine: NSObject {
           detectedDisplayId: detectedDisplayId,
           debugLocalName: lastDiscoveryNameById[id]
         )
+        guard generation == discoveryGeneration else { return true }
         knownPeers[id] = KnownPeer(
           rpid: rpidData,
           enin: peerEnin,
@@ -1786,6 +1796,7 @@ public final class BarnardEngine: NSObject {
     guard let values = peripheralReadValues[id] else { return }
     if values.waitingForDisplayId {
       if resolveGattRpid(id, values: values) {
+        guard peripheralReadValues[id] != nil else { return }
         if values.eventInfoAttempt && !values.multipleServices {
           scheduleEventInfoRetry(id, reason: "disconnected", now: now)
         }
@@ -1835,6 +1846,7 @@ public final class BarnardEngine: NSObject {
   }
 
   private func finishConnection(_ peripheral: CBPeripheral) {
+    guard activePeripheral === peripheral else { return }
     let id = peripheral.identifier
     if peripheral.state == .connected, let service = nextGattService(id) {
       armConnectWatchdog(for: id)
@@ -1849,6 +1861,7 @@ public final class BarnardEngine: NSObject {
   }
 
   private func retryAfterRpidBoundaryCrossing(_ peripheral: CBPeripheral) {
+    guard activePeripheral === peripheral else { return }
     let id = peripheral.identifier
     lastConnectAttemptAt.removeValue(forKey: id)
     pendingBoundaryRetryPeripherals[id] = peripheral
@@ -1880,12 +1893,14 @@ public final class BarnardEngine: NSObject {
     peripheralReadValues[id]?.eventCodeHash = value
     if peripheralReadValues[id]?.eventInfoOnly == true { return false }
     let matches = eventCodeHashMatches(value)
+    let generation = discoveryGeneration
     emitDebug(level: "trace", name: "gatt_read_event_code_hash", data: [
       "id": id.uuidString,
       "bytes": value.count,
       "isEmpty": value.isEmpty,
       "matches": matches,
     ])
+    guard generation == discoveryGeneration else { return false }
     if !matches {
       markGattResolutionFailed(
         id,
@@ -1971,7 +1986,9 @@ public final class BarnardEngine: NSObject {
       #if DEBUG
       data["displayName"] = hint.eventDisplayName
       #endif
+      let generation = discoveryGeneration
       emitDebug(level: "info", name: "gatt_event_info_hint", data: data)
+      guard generation == discoveryGeneration else { return }
       recordEventInfoSuccess(id)
       emitEventInfoHint(peripheralId: id, eventInfo: hint)
     } catch {
@@ -2008,11 +2025,14 @@ public final class BarnardEngine: NSObject {
     // of the discovery session, including one whose envelope becomes valid in a
     // later ENIN.
     recordEventInfoSuccess(id)
+    let generation = discoveryGeneration
+    let relayAtRead = relayGeneration
     emitDebug(level: "info", name: "gatt_event_info_envelope_v2", data: [
       "id": id.uuidString,
       "bytes": container.count,
       "receiverState": String(describing: receipt.receiverState),
     ])
+    guard generation == discoveryGeneration else { return }
     onEvent?(.eventInfoEnvelopeV2(BarnardEventInfoEnvelopeV2Event(
       peripheralId: id,
       receipt: receipt,
@@ -2022,6 +2042,7 @@ public final class BarnardEngine: NSObject {
     // Spec 134: only a receipt that this device verified from the radio is
     // offered to the relay. The relay's own host-supplied verifier then
     // applies step 3 (registry agreement) before any re-broadcast.
+    guard generation == discoveryGeneration, relayAtRead == relayGeneration else { return }
     guard case .radioSelfVerified = receipt else { return }
     // A device serving its own event-info value cannot put a relayed container
     // on the wire, so it does not observe, elect, or hold density state for one.
@@ -2226,6 +2247,7 @@ extension BarnardEngine: CBCentralManagerDelegate {
     advertisementData: [String: Any],
     rssi RSSI: NSNumber
   ) {
+    guard isScanning else { return }
     let rssi = RSSI.intValue
     guard isUsableRssi(rssi) else {
       emitDebug(level: "trace", name: "ble_discovery_rssi_unavailable", data: [
@@ -2239,12 +2261,14 @@ extension BarnardEngine: CBCentralManagerDelegate {
     discoveredRssi[peripheral.identifier] = rssi
     discoveredAt[peripheral.identifier] = now
 
+    let generation = discoveryGeneration
     emitDebug(level: "trace", name: "ble_discovery_result", data: [
       "id": peripheral.identifier.uuidString,
       "rssi": rssi,
       "name": (advertisementData[CBAdvertisementDataLocalNameKey] as? String) as Any,
     ])
 
+    guard generation == discoveryGeneration else { return }
     #if DEBUG
     if let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String, !name.isEmpty {
       lastDiscoveryNameById[peripheral.identifier] = name
@@ -2262,6 +2286,7 @@ extension BarnardEngine: CBCentralManagerDelegate {
           "cachedEnin": Int(knownPeer.enin),
           "currentEnin": Int(currentEninValue),
         ])
+        guard generation == discoveryGeneration else { return }
         // Force a fresh resolution. enqueueConnect dedups against in-flight /
         // queued connects, so following advertisements on the same identifier
         // remain safe.
@@ -2282,6 +2307,7 @@ extension BarnardEngine: CBCentralManagerDelegate {
       return
     }
     emitDebug(level: "trace", name: "connected", data: ["id": peripheral.identifier.uuidString])
+    guard activePeripheral === peripheral else { return }
     activeDidConnect = true
     peripheral.discoverServices([discoveryServiceUUID])
   }
@@ -2296,6 +2322,7 @@ extension BarnardEngine: CBCentralManagerDelegate {
     }
     cancelConnectWatchdog()
     emitError(code: "connect_failed", message: error?.localizedDescription ?? "unknown", recoverable: true)
+    guard activePeripheral === peripheral else { return }
     let id = peripheral.identifier
     markGattResolutionFailed(
       id,
@@ -2333,6 +2360,8 @@ extension BarnardEngine: CBCentralManagerDelegate {
 
 extension BarnardEngine: CBPeripheralDelegate {
   public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+    guard activePeripheral === peripheral, activeDidConnect,
+          peripheralReadValues[peripheral.identifier] != nil else { return }
     if let error = error {
       markGattResolutionFailed(
         peripheral.identifier,
@@ -2354,6 +2383,8 @@ extension BarnardEngine: CBPeripheralDelegate {
   }
 
   public func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+    guard activePeripheral === peripheral, activeDidConnect,
+          peripheralReadValues[peripheral.identifier] != nil else { return }
     if let error = error {
       markGattResolutionFailed(
         peripheral.identifier,
@@ -2370,7 +2401,8 @@ extension BarnardEngine: CBPeripheralDelegate {
 
   public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
     let id = peripheral.identifier
-    guard activePeripheral === peripheral, peripheralReadValues[id] != nil else { return }
+    guard activePeripheral === peripheral, activeDidConnect, peripheralReadValues[id] != nil,
+          peripheralCharacteristics[id]?[characteristic.uuid] === characteristic else { return }
 
     // Distinguish B003 read failure (still emit detection with null) from
     // B002 read failure (drop the detection — no RPID, nothing to emit).
@@ -2532,7 +2564,7 @@ extension BarnardEngine: CBPeripheralManagerDelegate {
   }
 
   public func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) {
-    if let error = error {
+    if isAdvertising, let error = error {
       emitError(code: "advertise_failed", message: error.localizedDescription, recoverable: true)
       isAdvertising = false
       emitState(reasonCode: "advertise_failed")
