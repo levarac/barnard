@@ -100,8 +100,15 @@ before deciding that a seed is missing.
 
 - In Swift, pass the same `BarnardCoreKeyStorage` instance to
   `BarnardEngine(keyStorage:)` and `BarnardIdentity(keyStorage:)` for
-  `barnard.rpidSeed`. Flutter iOS hosts that register the plugin manually
-  can supply it once via `BarnardPlugin.register(with:keyStorage:)`.
+  `barnard.rpidSeed`.
+- On Flutter iOS, `GeneratedPluginRegistrant` registers Barnard with
+  `UserDefaults`. A later registration cannot replace that store. To inject
+  a store, replace the generated registration call in `AppDelegate` with
+  manual registration of Barnard and the other plugins for that engine.
+  In `didInitializeImplicitFlutterEngine(_:)`, get the registrar from
+  `engineBridge.pluginRegistry.registrar(forPlugin: "BarnardPlugin")`
+  and call `BarnardPlugin.register(with:keyStorage:)` once. Both
+  controllers use the supplied store.
 - On Android, supply a context whose `barnard` preferences return the
   same protected store to both components. The `rpidSeed` entry holds
   the Base64-encoded seed. Flutter Android uses the application context

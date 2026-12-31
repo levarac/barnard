@@ -147,6 +147,13 @@ The [host restore contract](specs/092-owner-key/spec.md#host-restore-contract)
 explains which seeds to back up, how to check the restored public keys and
 which proofs remain valid after device loss.
 
+On Flutter iOS, `GeneratedPluginRegistrant` registers Barnard with
+`UserDefaults`. To use a custom store, replace that call in `AppDelegate`
+with manual registration of Barnard and the other plugins. Get the registrar
+with `engineBridge.pluginRegistry.registrar(forPlugin: "BarnardPlugin")`
+and call `BarnardPlugin.register(with:keyStorage:)` once per engine.
+Registering again cannot change the store.
+
 The [resolvable-ID v2 specification](specs/004-resolvable-id/spec.md) defines
 the current GATT service and the RPID wire form. The [schema README](schema/README.md)
 explains how the versioned JSON Schema directories relate to SDK contracts.
