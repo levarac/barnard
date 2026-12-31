@@ -110,6 +110,10 @@ same seed.
   `engineBridge.pluginRegistry.registrar(forPlugin: "BarnardPlugin")`
   and call `BarnardPlugin.register(with:keyStorage:)` once. Both
   controllers use the supplied store.
+- On React Native iOS, sensing and signing share `DeviceSecret` in
+  `UserDefaults.standard` under `barnard.rpidSeed`. The package currently
+  has no API to inject a custom store. Event key continuity depends on
+  the original seed being available there before first use.
 - On Android, supply a context whose `barnard` preferences return the
   same protected store to both components. The `rpidSeed` entry holds
   the Base64-encoded seed. Flutter Android uses the application context
