@@ -166,10 +166,15 @@ public final class BarnardParticipantRelay {
   private func startLease(now: Int64) {
     guard let key = selected, let c = candidates[key], c.hop < 2 else { return }
     let n = c.envelope.count
-    sink.startServingRelayContainer([3, c.hop + 1, UInt8(n >> 8), UInt8(n & 255)] + c.envelope)
     activeUntil = now + 30_000
+    sink.startServingRelayContainer([3, c.hop + 1, UInt8(n >> 8), UInt8(n & 255)] + c.envelope)
   }
-  private func stopLease() { if activeUntil != nil { sink.stopServingRelayContainer() }; activeUntil = nil; contentionUntil = nil }
+  private func stopLease() {
+    let wasServing = activeUntil != nil
+    activeUntil = nil
+    contentionUntil = nil
+    if wasServing { sink.stopServingRelayContainer() }
+  }
   private func deselect() { stopLease(); selected = nil; handles.removeAll(); overflowSeenAt = nil; lastDecisionEpoch = nil }
   private func teardownAll() { deselect(); candidates.removeAll() }
   private func randomUnit(digest: [UInt8], epoch: Int64, purpose: UInt8) -> Double {

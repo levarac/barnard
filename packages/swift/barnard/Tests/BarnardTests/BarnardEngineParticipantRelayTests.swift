@@ -535,4 +535,16 @@ final class BarnardEngineParticipantRelayTests: XCTestCase {
     }
     throw XCTSkip("test-vectors/\(name).txt not found")
   }
+
+  func testRelayDecisionObservesCommittedServingState() throws {
+    let h = harness()
+    var states: [Bool] = []
+    h.engine.onEvent = { [weak engine = h.engine] event in
+      if case .relayDecision = event, let engine { states.append(engine.isRelayServing) }
+    }
+    feed(h, try vectorContainer(hop: 0), peer: 1)
+    finishContention(h)
+    h.engine.stopScan()
+    XCTAssertEqual(states, [true, false])
+  }
 }
