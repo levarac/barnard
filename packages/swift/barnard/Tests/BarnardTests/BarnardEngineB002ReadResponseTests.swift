@@ -217,6 +217,13 @@ final class BarnardEngineGattTests: XCTestCase {
     XCTAssertEqual(Outcome.unavailable.combined(with: .unavailable), .unavailable)
   }
 
+  func testConnectionReadsAtMostFourServices() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = beginServices(engine, count: 6)
+    for _ in 1..<4 { XCTAssertNotNil(engine.nextGattService(peer)) }
+    XCTAssertNil(engine.nextGattService(peer))
+  }
+
   func testEmptyEventInfoDoesNotHideSecondService() throws {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     let peer = UUID()

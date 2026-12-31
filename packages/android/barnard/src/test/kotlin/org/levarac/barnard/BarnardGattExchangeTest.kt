@@ -392,6 +392,32 @@ internal class BarnardGattExchangeTest {
     }
 
     @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun connectionReadsAtMostFourServices() {
+        val reads = beginServices(6, "eventCodeHashCharUuid")
+        repeat(4) { respond(reads.last(), byteArrayOf(1)) }
+        assertEquals(4, reads.size)
+        assertTrue((field("peripheralReadValues").get(controller) as Map<*, *>).isEmpty())
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun secondServiceHasItsOwnDeadline() {
+        val reads = beginServices(2, "eventCodeHashCharUuid")
+        armWatchdog()
+        val first = field("connectWatchdog").get(controller) as Runnable
+        val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        main.idleFor(7, TimeUnit.SECONDS)
+        respond(reads.single(), byteArrayOf(1))
+        assertEquals(2, reads.size)
+        first.run()
+        main.idleFor(7, TimeUnit.SECONDS)
+        assertSame(gatt, field("activeGatt").get(controller))
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertNull(field("activeGatt").get(controller))
+    }
+
+    @Test
     @Suppress("UNCHECKED_CAST")
     @Config(shadows = [PendingGattRead::class])
     fun failedEventInfoDoesNotHideSecondService() {

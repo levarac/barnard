@@ -377,8 +377,9 @@ The discovery and existing peer-resolution paths are independent:
 
 1. A Central MUST directly observe a `B001` advertisement before it treats a
    B005 read as a nearby hint.
-2. For each discovered `B001` service, the Central MAY read its `B005` if
-   present, regardless of other services’ results or whether it has an event code.
+2. The Central MUST process at most the first four discovered `B001` services
+   per connection. It MAY read each service’s `B005` if present, regardless
+   of other services’ results or whether it has an event code.
    Once a service yields a valid RPID, later failures on the same connection
    MUST preserve the resolved peer and MUST NOT start a resolution backoff.
 3. The Central MUST treat a valid payload as an unauthenticated event discovery
@@ -492,9 +493,11 @@ new stable identifier to compensate for the absence of the code.
   as event-info unavailable, not as evidence that no event exists.
 - A Central SHOULD retry a failed connection or read only under the existing
   bounded GATT policy. For B005, Swift and Android MUST apply the same limits:
-  one active GATT exchange, a 20-entry connection queue, an eight-second
-  exchange timeout, a ten-second per-peer connection cooldown, and at most two
-  B005 attempts per Peripheral per five-minute discovery session. Each attempt
+  one active GATT exchange, a 20-entry connection queue, a ten-second
+  per-peer connection cooldown, and at most two B005 attempts per Peripheral
+  per five-minute discovery session. The first service shares the eight-second
+  connection deadline. Each subsequent service gets a fresh eight-second
+  deadline, for at most 32 seconds per connection. Each attempt
   starts when connection establishment begins and includes the characteristic
   read; every failed connection or read consumes one attempt. A recoverable
   connection or transport failure MAY use the second attempt only after a
@@ -603,7 +606,7 @@ UTF-8, non-NFC input, hash/B004 mismatch, disabled serving, and long-read
 offsets. They also inject more than four names for one hash, more than 32
 hashes, and events past the five-minute boundary to verify deterministic
 overflow markers, eviction, and bounded memory. Retry fixtures verify the
-eight-second timeout, 20-entry queue, ten/30-second delays, two-attempt limit,
+eight-second per-service timeout, four-service limit, 20-entry queue, ten/30-second delays, two-attempt limit,
 pre-read connection and read failures, rejection of a third connection or read
 attempt, semantic no-retry cases, and cancellation on every stop/reset path.
 

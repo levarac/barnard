@@ -962,7 +962,8 @@ final class BarnardBleController: NSObject {
   private func nextGattService(_ id: UUID, services: [CBService]? = nil) -> CBService? {
     guard var values = peripheralReadValues[id] else { return nil }
     if let services {
-      values.remainingServices = services.filter { $0.uuid == discoveryServiceUUID }[...]
+      let matching = services.lazy.filter { $0.uuid == self.discoveryServiceUUID }
+      values.remainingServices = ArraySlice(matching.prefix(4))
     }
     guard let service = values.remainingServices.popFirst() else { return nil }
     peripheralReadValues[id] = PeripheralGattValues(
@@ -984,6 +985,7 @@ final class BarnardBleController: NSObject {
   private func finishConnection(_ peripheral: CBPeripheral) {
     let id = peripheral.identifier
     if peripheral.state == .connected, let service = nextGattService(id) {
+      armConnectWatchdog(for: id)
       discoverCharacteristics(peripheral, service: service)
       return
     }

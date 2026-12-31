@@ -1145,7 +1145,11 @@ internal class BarnardController(
         synchronized(gattCallback) {
             if (activeGatt !== gatt) return
             cancelConnectWatchdog()
-            val task = Runnable { gattCallback.onExchangeTimeout(gatt, address) }
+            val task = object : Runnable {
+                override fun run() {
+                    gattCallback.onExchangeTimeout(gatt, address, this)
+                }
+            }
             connectWatchdog = task
             mainHandler.postAtTime(task, startedAt + connectTimeoutMs)
         }
@@ -1254,8 +1258,8 @@ internal class BarnardController(
 
     private val gattCallback = object : BluetoothGattCallback() {
         @Synchronized
-        fun onExchangeTimeout(gatt: BluetoothGatt, address: String) {
-            if (activeGatt !== gatt) return
+        fun onExchangeTimeout(gatt: BluetoothGatt, address: String, watchdog: Runnable) {
+            if (activeGatt !== gatt || connectWatchdog !== watchdog) return
             emitDebug("warn", "connect_timeout", mapOf("address" to address, "ms" to connectTimeoutMs))
             val values = peripheralReadValues[address]
             if (values?.waitingForDisplayId == true) {
@@ -1333,7 +1337,7 @@ internal class BarnardController(
                 finishConnection(gatt)
                 return
             }
-            val services = gatt.services.filter { it.uuid == serviceUuid }
+            val services = gatt.services.asSequence().filter { it.uuid == serviceUuid }.take(4).toList()
             peripheralReadValues[gatt.device.address]?.services = services
             val svc = services.firstOrNull()
             if (svc == null) {
@@ -1368,6 +1372,7 @@ internal class BarnardController(
                     serviceIndex = next,
                     resolved = values.resolved,
                 )
+                armConnectWatchdog(gatt, address, android.os.SystemClock.uptimeMillis())
                 readB004ForResolution(gatt, values.services[next])
                 return
             }
