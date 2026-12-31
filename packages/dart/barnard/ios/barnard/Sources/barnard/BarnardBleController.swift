@@ -117,6 +117,7 @@ final class BarnardBleController: NSObject {
   /// Values read from a peripheral during v2 GATT exchange.
   private struct PeripheralGattValues {
     var remainingServices: ArraySlice<CBService> = []
+    var resolved = false
     var eventCodeHash: Data?
     var rpid: Data?
     var rpidReadStartedAt: Date?
@@ -824,6 +825,7 @@ final class BarnardBleController: NSObject {
     recoverable: Bool,
     extra: [String: Any] = [:]
   ) {
+    guard peripheralReadValues[id]?.resolved != true else { return }
     let backoffSeconds = recoverable ? resolutionFailureBackoffSeconds : resolutionRejectedBackoffSeconds
     resolutionBackoffUntil[id] = Date().addingTimeInterval(backoffSeconds)
     var data: [String: Any] = [
@@ -943,6 +945,7 @@ final class BarnardBleController: NSObject {
           detectedDisplayId: detectedDisplayId,
           debugLocalName: lastDiscoveryNameById[id]
         )
+        peripheralReadValues[id]?.resolved = true
         resolutionBackoffUntil.removeValue(forKey: id)
       } else if rpidData.count != 17 {
         markGattResolutionFailed(id, reason: "payload_invalid_length", recoverable: false)
@@ -963,7 +966,8 @@ final class BarnardBleController: NSObject {
     }
     guard let service = values.remainingServices.popFirst() else { return nil }
     peripheralReadValues[id] = PeripheralGattValues(
-      remainingServices: values.remainingServices
+      remainingServices: values.remainingServices,
+      resolved: values.resolved
     )
     peripheralCharacteristics.removeValue(forKey: id)
     b004ReadRetries[id] = 0

@@ -268,6 +268,7 @@ public class BarnardEngine(private val appContext: Context) {
     private data class GattReadValues(
         var services: List<BluetoothGattService> = emptyList(),
         val serviceIndex: Int = 0,
+        var resolved: Boolean = false,
         var eventInfoSucceeded: Boolean = false,
         var eventCodeHash: ByteArray? = null,
         var rpid: ByteArray? = null,
@@ -1825,6 +1826,7 @@ public class BarnardEngine(private val appContext: Context) {
     ) {
         if (address.isEmpty()) return
         if (peripheralReadValues[address]?.eventInfoOnly == true) return
+        if (peripheralReadValues[address]?.resolved == true) return
         val backoffMs = if (recoverable) resolutionFailureBackoffMs else resolutionRejectedBackoffMs
         // A disconnect error after a refused RPID must not shorten its backoff.
         val now = System.currentTimeMillis()
@@ -1942,7 +1944,7 @@ public class BarnardEngine(private val appContext: Context) {
             }
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 val address = gatt.device?.address ?: ""
-                if (peripheralReadValues[address]?.waitingForEventInfo != true) {
+                if (peripheralReadValues[address]?.waitingForEventInfo == false) {
                     markGattResolutionFailed(
                         address = address,
                         reason = "connect_failed",
@@ -2018,6 +2020,7 @@ public class BarnardEngine(private val appContext: Context) {
                 peripheralReadValues[address] = GattReadValues(
                     services = values.services,
                     serviceIndex = next,
+                    resolved = values.resolved,
                     eventInfoSucceeded = values.eventInfoSucceeded,
                     eventInfoAttempt = values.eventInfoAttempt,
                     eventInfoOnly = values.eventInfoOnly,
@@ -2286,6 +2289,7 @@ public class BarnardEngine(private val appContext: Context) {
                         detectedDisplayIdHex,
                         lastDiscoveryNameById[address]
                     )
+                    values.resolved = true
                     resolutionBackoffUntilMs.remove(address)
                 } else if (rpidData.size != 17) {
                     markGattResolutionFailed(address, "payload_invalid_length", recoverable = false)

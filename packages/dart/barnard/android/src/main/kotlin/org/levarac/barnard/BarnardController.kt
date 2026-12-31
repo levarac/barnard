@@ -166,6 +166,7 @@ internal class BarnardController(
     private data class GattReadValues(
         var services: List<BluetoothGattService> = emptyList(),
         val serviceIndex: Int = 0,
+        var resolved: Boolean = false,
         var eventCodeHash: ByteArray? = null,
         var rpid: ByteArray? = null,
         var rpidReadStartedAtMs: Long? = null,
@@ -1332,6 +1333,7 @@ internal class BarnardController(
         extra: Map<String, Any?> = emptyMap()
     ) {
         if (address.isEmpty()) return
+        if (peripheralReadValues[address]?.resolved == true) return
         val backoffMs = if (recoverable) resolutionFailureBackoffMs else resolutionRejectedBackoffMs
         // A disconnect error after a refused RPID must not shorten its backoff.
         val now = System.currentTimeMillis()
@@ -1439,12 +1441,14 @@ internal class BarnardController(
             }
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 val address = gatt.device?.address ?: ""
-                markGattResolutionFailed(
-                    address = address,
-                    reason = "connect_failed",
-                    recoverable = true,
-                    extra = mapOf("status" to status)
-                )
+                if (peripheralReadValues.containsKey(address)) {
+                    markGattResolutionFailed(
+                        address = address,
+                        reason = "connect_failed",
+                        recoverable = true,
+                        extra = mapOf("status" to status)
+                    )
+                }
                 releaseConnection(gatt)
                 return
             }
@@ -1513,6 +1517,7 @@ internal class BarnardController(
                 peripheralReadValues[address] = GattReadValues(
                     services = values.services,
                     serviceIndex = next,
+                    resolved = values.resolved,
                 )
                 readB004ForResolution(gatt, values.services[next])
                 return
@@ -1710,6 +1715,7 @@ internal class BarnardController(
                         detectedDisplayIdHex,
                         lastDiscoveryNameById[address]
                     )
+                    values.resolved = true
                     resolutionBackoffUntilMs.remove(address)
                 } else if (rpidData.size != 17) {
                     markGattResolutionFailed(address, "payload_invalid_length", recoverable = false)

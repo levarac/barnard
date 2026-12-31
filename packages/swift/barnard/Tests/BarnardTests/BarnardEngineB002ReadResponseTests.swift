@@ -123,6 +123,52 @@ final class BarnardEngineB002ReadResponseTests: XCTestCase {
 }
 
 final class BarnardEngineGattTests: XCTestCase {
+  private func beginServices(_ engine: BarnardEngine, count: Int) -> UUID {
+    let peer = UUID()
+    let uuid = CBUUID(string: "0000B001-0000-1000-8000-00805F9B34FB")
+    let services = (0..<count).map { _ in CBMutableService(type: uuid, primary: true) }
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: Date()))
+    XCTAssertTrue(engine.nextGattService(peer, services: services) === services[0])
+    return peer
+  }
+
+  private func resolveFirstService(_ engine: BarnardEngine) throws -> UUID {
+    let peer = beginServices(engine, count: 2)
+    engine.recordGattRpid(peer, value: Data(repeating: 1, count: 17), at: Date())
+    XCTAssertTrue(engine.resolveGattRpid(peer, values: try XCTUnwrap(engine.peripheralReadValues[peer])))
+    XCTAssertNotNil(engine.nextGattService(peer))
+    return peer
+  }
+
+  func testMatchThenMismatchKeepsResolution() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = try resolveFirstService(engine)
+    XCTAssertFalse(engine.shouldReadRpid(peer, afterB004: Data([1])))
+    XCTAssertFalse(engine.isResolutionBackedOff(peer, now: Date()))
+  }
+
+  func testMatchThenDisconnectKeepsResolution() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = try resolveFirstService(engine)
+    engine.endGattAttempt(peer)
+    XCTAssertFalse(engine.isResolutionBackedOff(peer, now: Date()))
+  }
+
+  func testMatchThenTimeoutKeepsResolution() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = try resolveFirstService(engine)
+    XCTAssertTrue(engine.resolveGattTimeout(peer, values: try XCTUnwrap(engine.peripheralReadValues[peer])))
+    XCTAssertFalse(engine.isResolutionBackedOff(peer, now: Date()))
+  }
+
+  func testSingleServiceMismatchKeepsRejectedBackoff() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = beginServices(engine, count: 1)
+    XCTAssertFalse(engine.shouldReadRpid(peer, afterB004: Data([1])))
+    XCTAssertTrue(engine.isResolutionBackedOff(peer, now: Date().addingTimeInterval(299)))
+    XCTAssertNil(engine.nextGattService(peer))
+  }
+
   func testEmptyEventInfoDoesNotHideSecondService() throws {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     let peer = UUID()

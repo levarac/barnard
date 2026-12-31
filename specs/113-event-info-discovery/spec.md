@@ -379,6 +379,8 @@ The discovery and existing peer-resolution paths are independent:
    B005 read as a nearby hint.
 2. For each discovered `B001` service, the Central MAY read its `B005` if
    present, regardless of other services’ results or whether it has an event code.
+   Once a service yields a valid RPID, later failures on the same connection
+   MUST preserve the resolved peer and MUST NOT start a resolution backoff.
 3. The Central MUST treat a valid payload as an unauthenticated event discovery
    hint containing the name and hash. It MUST NOT synthesize an event-info hint
    from a malformed value, unsupported format version, `Read Not Permitted`, or

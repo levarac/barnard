@@ -426,6 +426,7 @@ public final class BarnardEngine: NSObject {
 
   struct PeripheralGattValues {
     var remainingServices: ArraySlice<CBService> = []
+    var resolved = false
     var eventInfoSucceeded = false
     var eventCodeHash: Data?
     var rpid: Data?
@@ -1493,6 +1494,7 @@ public final class BarnardEngine: NSObject {
     extra: [String: Any] = [:]
   ) {
     guard peripheralReadValues[id]?.eventInfoOnly != true else { return }
+    guard peripheralReadValues[id]?.resolved != true else { return }
     let backoffSeconds = recoverable ? resolutionFailureBackoffSeconds : resolutionRejectedBackoffSeconds
     resolutionBackoffUntil[id] = Date().addingTimeInterval(backoffSeconds)
     var data: [String: Any] = [
@@ -1640,6 +1642,7 @@ public final class BarnardEngine: NSObject {
           detectedDisplayId: detectedDisplayId,
           debugLocalName: lastDiscoveryNameById[id]
         )
+        peripheralReadValues[id]?.resolved = true
         resolutionBackoffUntil.removeValue(forKey: id)
       } else if rpidData.count != 17 {
         markGattResolutionFailed(id, reason: "payload_invalid_length", recoverable: false)
@@ -1742,6 +1745,7 @@ public final class BarnardEngine: NSObject {
     guard let service = values.remainingServices.popFirst() else { return nil }
     peripheralReadValues[id] = PeripheralGattValues(
       remainingServices: values.remainingServices,
+      resolved: values.resolved,
       eventInfoSucceeded: values.eventInfoSucceeded,
       eventInfoAttempt: values.eventInfoAttempt,
       eventInfoOnly: values.eventInfoOnly

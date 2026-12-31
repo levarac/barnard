@@ -285,6 +285,64 @@ internal class BarnardGattExchangeTest {
         assertNull(controller.eventInfoValueForRead())
     }
 
+    @Suppress("UNCHECKED_CAST")
+    private fun beginServices(count: Int, vararg names: String): List<BluetoothGattCharacteristic> {
+        controller.joinEvent("hall")
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        reads[device.address] = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
+        assertTrue(budget.beginAttempt(device.address, System.currentTimeMillis()))
+        repeat(count) {
+            val svc = BluetoothGattService(service.uuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+            for (name in names) svc.addCharacteristic(characteristic(name))
+            shadow.addDiscoverableService(svc)
+        }
+        shadow.setGattCallback(object : BluetoothGattCallback() {})
+        connected()
+        callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+        return (shadow as PendingGattRead).requested
+    }
+
+    private fun respond(ch: BluetoothGattCharacteristic, value: ByteArray, status: Int = BluetoothGatt.GATT_SUCCESS) {
+        ch.setValue(value)
+        callback.onCharacteristicRead(gatt, ch, status)
+    }
+
+    private fun resolveFirstService(): BluetoothGattCharacteristic {
+        val reads = beginServices(2, "eventCodeHashCharUuid", "rpidCharUuid")
+        respond(reads.last(), BarnardCrypto.computeEventCodeHash("hall"))
+        respond(reads.last(), ByteArray(17) { 1 })
+        assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
+        assertEquals(3, reads.size)
+        return reads.last()
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun matchThenMismatchKeepsResolution() {
+        respond(resolveFirstService(), byteArrayOf(1))
+        assertNull((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun matchThenDisconnectKeepsResolution() {
+        resolveFirstService()
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        assertNull((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun singleServiceMismatchKeepsRejectedBackoff() {
+        val reads = beginServices(1, "eventCodeHashCharUuid")
+        val before = System.currentTimeMillis()
+        respond(reads.single(), byteArrayOf(1))
+        val deadline = (field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address] as Long
+        assertTrue(deadline in (before + 300_000)..(System.currentTimeMillis() + 300_000))
+    }
+
     @Test
     @Suppress("UNCHECKED_CAST")
     @Config(shadows = [PendingGattRead::class])

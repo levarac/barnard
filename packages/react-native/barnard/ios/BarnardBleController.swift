@@ -95,6 +95,7 @@ final class BarnardBleController: NSObject {
 
   private struct PeripheralGattValues {
     var remainingServices: ArraySlice<CBService> = []
+    var resolved = false
     var eventCodeHash: Data?
     var rpid: Data?
     var rpidReadStartedAt: Date?
@@ -715,6 +716,7 @@ final class BarnardBleController: NSObject {
     recoverable: Bool,
     extra: [String: Any] = [:]
   ) {
+    guard peripheralReadValues[id]?.resolved != true else { return }
     let backoffSeconds = recoverable ? resolutionFailureBackoffSeconds : resolutionRejectedBackoffSeconds
     resolutionBackoffUntil[id] = Date().addingTimeInterval(backoffSeconds)
     var data: [String: Any] = [
@@ -861,6 +863,7 @@ final class BarnardBleController: NSObject {
           enin: stablePeerEnin,
           detectedDisplayId: detectedDisplayId
         )
+        peripheralReadValues[id]?.resolved = true
         resolutionBackoffUntil.removeValue(forKey: id)
         boundaryRetryBudget.clear(id)
       } else if rpidData.count != 17 {
@@ -882,7 +885,8 @@ final class BarnardBleController: NSObject {
     }
     guard let service = values.remainingServices.popFirst() else { return nil }
     peripheralReadValues[id] = PeripheralGattValues(
-      remainingServices: values.remainingServices
+      remainingServices: values.remainingServices,
+      resolved: values.resolved
     )
     peripheralCharacteristics.removeValue(forKey: id)
     b004ReadRetries[id] = 0
