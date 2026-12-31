@@ -254,18 +254,23 @@ internal class BarnardController(
         beaconChain: BarnardCrypto.BeaconChainConfig,
         eventCode: String?
     ) {
-        synchronized(this) {
-            this.eninMode = eninMode
-            this.eninSeconds = eninSeconds.coerceIn(12L, 3600L)
-            this.beaconChain = beaconChain
+        require(eventCode == null || eventCode.isEmpty() || eventCode.isNotBlank()) { "Blank eventCode" }
+        synchronized(gattCallback) {
+            val seconds = eninSeconds.coerceIn(12L, 3600L)
+            if (this.eninMode != eninMode || this.eninSeconds != seconds || this.beaconChain != beaconChain) {
+                resetPeerDiscoveryState("configure")
+                synchronized(this) {
+                    this.eninMode = eninMode
+                    this.eninSeconds = seconds
+                    this.beaconChain = beaconChain
+                }
+            }
+            if (!eventCode.isNullOrEmpty() && eventCode != this.eventCode) {
+                joinEvent(eventCode)
+            }
+            knownPeers.clear()
+            boundaryRetryBudget.clearAll()
         }
-
-        if (!eventCode.isNullOrEmpty() && eventCode != this.eventCode) {
-            joinEvent(eventCode)
-        }
-
-        knownPeers.clear()
-        boundaryRetryBudget.clearAll()
         emitDebug("info", "configure", mapOf(
             "eninMode" to eninModeName(),
             "eninSeconds" to this.eninSeconds,
@@ -744,6 +749,7 @@ internal class BarnardController(
         return 1
     }
 
+    @Synchronized
     private fun currentEnin(timestampMs: Long = System.currentTimeMillis()): UInt {
         return BarnardCrypto.calculateEnin(
             timestampMs = timestampMs,
@@ -955,7 +961,7 @@ internal class BarnardController(
         }
     }
 
-    private fun handleScanResult(result: ScanResult) {
+    private fun handleScanResult(result: ScanResult): Unit = synchronized(gattCallback) {
         val device = result.device ?: return
         val address = device.address ?: return
         if (!isBarnardScanResult(result)) {
@@ -1505,14 +1511,20 @@ internal class BarnardController(
         ): Unit = synchronized(this@BarnardController) {
             if (!serviceRegistration.owns(server)) return@synchronized
 
+            fun respond(value: ByteArray): Boolean {
+                if (offset !in 0..value.size) {
+                    server.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
+                    return false
+                }
+                val slice = if (offset == 0) value else value.copyOfRange(offset, value.size)
+                server.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
+                return true
+            }
+
             when (characteristic.uuid) {
                 rpidCharUuid -> {
                     val payload = computePayload(System.currentTimeMillis())
-                    val slice =
-                        if (offset <= 0) payload
-                        else if (offset >= payload.size) ByteArray(0)
-                        else payload.copyOfRange(offset, payload.size)
-                    server.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
+                    if (!respond(payload)) return@synchronized
                     emitDebug(
                         "trace",
                         "gatt_respond_rpid",
@@ -1533,11 +1545,7 @@ internal class BarnardController(
                     }
 
                     val displayId = BarnardCrypto.displayId4(currentTek)
-                    val slice =
-                        if (offset <= 0) displayId
-                        else if (offset >= displayId.size) ByteArray(0)
-                        else displayId.copyOfRange(offset, displayId.size)
-                    server.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
+                    if (!respond(displayId)) return@synchronized
                     emitDebug("trace", "gatt_respond_display_id", mapOf(
                         "bytes" to displayId.size
                     ))
@@ -1545,11 +1553,7 @@ internal class BarnardController(
 
                 eventCodeHashCharUuid -> {
                     val hash = getEventCodeHash()
-                    val slice =
-                        if (offset <= 0) hash
-                        else if (offset >= hash.size) ByteArray(0)
-                        else hash.copyOfRange(offset, hash.size)
-                    server.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
+                    if (!respond(hash)) return@synchronized
                     emitDebug("trace", "gatt_respond_event_code_hash", mapOf(
                         "bytes" to hash.size,
                         "isEmpty" to hash.isEmpty()

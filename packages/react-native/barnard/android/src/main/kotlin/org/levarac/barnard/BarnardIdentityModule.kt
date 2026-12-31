@@ -65,6 +65,9 @@ class BarnardIdentityModule(reactContext: ReactApplicationContext) :
         promise: Promise,
     ) {
         try {
+            require(enin in 0.0..9007199254740991.0 && enin % 1.0 == 0.0) {
+                "ENIN must be a non-negative safe integer"
+            }
             val proof = BarnardSigning.proveRpidOwnership(
                 getOrCreateDeviceSecret(),
                 eventCode,
@@ -88,6 +91,9 @@ class BarnardIdentityModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun proveKeyBinding(eventCode: String, displayIdHex: String, promise: Promise) {
         try {
+            require(displayIdHex.matches(Regex("[0-9a-fA-F]{8}"))) {
+                "displayId must be four hex-encoded bytes"
+            }
             val eventCodeHash = BarnardCrypto.computeEventCodeHash(eventCode)
             val sig = BarnardSigning.signKeyBinding(
                 getOrCreateDeviceSecret(),

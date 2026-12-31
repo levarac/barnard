@@ -18,7 +18,9 @@ class BarnardBleClient implements BarnardClient {
     required BarnardState initialState,
     String? initialEventCode,
     required String initialMyDisplayId,
-  }) : _capabilities = capabilities,
+    required int bufferMaxSamples,
+  }) : _rssiBuffer = _BoundedBuffer<RssiSample>(bufferMaxSamples),
+       _capabilities = capabilities,
        _state = initialState,
        _currentEventCode = initialEventCode,
        _myDisplayId = initialMyDisplayId;
@@ -39,9 +41,7 @@ class BarnardBleClient implements BarnardClient {
 
   final _BoundedBuffer<BarnardDebugEvent> _debugBuffer =
       _BoundedBuffer<BarnardDebugEvent>(2000);
-  final _BoundedBuffer<RssiSample> _rssiBuffer = _BoundedBuffer<RssiSample>(
-    const RssiConfig().bufferMaxSamples,
-  );
+  final _BoundedBuffer<RssiSample> _rssiBuffer;
 
   final BarnardCapabilities _capabilities;
   BarnardState _state;
@@ -52,6 +52,9 @@ class BarnardBleClient implements BarnardClient {
   static Future<BarnardBleClient> create({
     BarnardConfig config = const BarnardConfig(),
   }) async {
+    if (config.rssi.bufferMaxSamples <= 0) {
+      throw RangeError.range(config.rssi.bufferMaxSamples, 1, null, "bufferMaxSamples");
+    }
     await _methods.invokeMethod<void>(
       "configure",
       _encodeBarnardConfig(config),
@@ -86,14 +89,16 @@ class BarnardBleClient implements BarnardClient {
       initialState: _parseState(stateMap),
       initialEventCode: eventCode,
       initialMyDisplayId: myDisplayId,
+      bufferMaxSamples: config.rssi.bufferMaxSamples,
     );
     await client._attachStreams();
     return client;
   }
 
   Future<void> _attachStreams() async {
-    _eventsSub = _eventsChannel.receiveBroadcastStream().listen((dynamic data) {
-      final BarnardEvent event = parseBarnardEvent(_expectMap(data));
+    _eventsSub = _eventsChannel.receiveBroadcastStream().map((data) {
+      return parseBarnardEvent(_expectMap(data));
+    }).listen((event) {
       if (event is StateEvent) _state = event.state;
       if (event is DetectionEvent) {
         if (!isUsableBleRssi(event.rssi)) return;
@@ -109,15 +114,14 @@ class BarnardBleClient implements BarnardClient {
         return;
       }
       _eventsController.add(event);
-    });
+    }, onError: _eventsController.addError);
 
-    _debugEventsSub = _debugEventsChannel.receiveBroadcastStream().listen((
-      dynamic data,
-    ) {
-      final BarnardDebugEvent event = _parseDebugEvent(_expectMap(data));
+    _debugEventsSub = _debugEventsChannel.receiveBroadcastStream().map((data) {
+      return _parseDebugEvent(_expectMap(data));
+    }).listen((event) {
       _debugBuffer.add(event);
       _debugEventsController.add(event);
-    });
+    }, onError: _debugEventsController.addError);
   }
 
   @override
@@ -449,15 +453,25 @@ BeaconChainConfig _parseBeaconChain(Object? value) {
   );
 }
 
+int _requiredInt(Map<Object?, Object?> map, String field) {
+  final value = map[field];
+  if (value is! int) throw FormatException("Expected integer $field");
+  return value;
+}
+
+DateTime _eventTimestamp(Map<Object?, Object?> map) {
+  final value = map["timestamp"];
+  if (value is! String) throw const FormatException("Missing event timestamp");
+  return DateTime.parse(value);
+}
+
 /// Parse a v2 event payload. Byte-valued fields are hex-encoded lowercase.
 ///
 /// Exposed for integration testing and host-app consumers that need to
 /// decode method-channel payloads outside of the default stream handler.
 BarnardEvent parseBarnardEvent(Map<Object?, Object?> map) {
-  final String? type = map["type"] as String?;
-  final DateTime ts = DateTime.parse(
-    (map["timestamp"] as String?) ?? DateTime.now().toIso8601String(),
-  );
+  final Object? type = map["type"];
+  final DateTime ts = _eventTimestamp(map);
   switch (type) {
     case "state":
       final Map<Object?, Object?> state = _expectMap(map["state"]);
@@ -499,13 +513,12 @@ BarnardEvent parseBarnardEvent(Map<Object?, Object?> map) {
         timestamp: ts,
         rpid: rpid,
         reporterRpid: reporterRpid,
-        enin: (map["enin"] as int?) ?? 0,
-        rssi: (map["rssi"] as int?) ?? 0,
+        enin: _requiredInt(map, "enin"),
+        rssi: _requiredInt(map, "rssi"),
         detectedDisplayId: _validateDetectedDisplayId(map["detectedDisplayId"]),
         debugLocalName: map["debugLocalName"] as String?,
       );
     case "detection":
-    default:
       final TransportKind transport = TransportKind.values.firstWhere(
         (e) => e.name == (map["transport"] as String?),
         orElse: () => TransportKind.unknown,
@@ -521,9 +534,9 @@ BarnardEvent parseBarnardEvent(Map<Object?, Object?> map) {
       final String? detectedDisplayId = _validateDetectedDisplayId(
         map["detectedDisplayId"],
       );
-      final int rssi = (map["rssi"] as int?) ?? 0;
+      final int rssi = _requiredInt(map, "rssi");
       final int formatVersion = (map["formatVersion"] as int?) ?? 0;
-      final int enin = (map["enin"] as int?) ?? 0;
+      final int enin = _requiredInt(map, "enin");
       final String? payloadRawHex = map["payloadRaw"] as String?;
       final Uint8List? payloadRaw = payloadRawHex == null
           ? null
@@ -556,13 +569,13 @@ BarnardEvent parseBarnardEvent(Map<Object?, Object?> map) {
         payloadRaw: payloadRaw,
         debugLocalName: debugLocalName,
       );
+    default:
+      throw const FormatException("Unknown or missing Barnard event type");
   }
 }
 
 BarnardDebugEvent _parseDebugEvent(Map<Object?, Object?> map) {
-  final DateTime ts = DateTime.parse(
-    (map["timestamp"] as String?) ?? DateTime.now().toIso8601String(),
-  );
+  final DateTime ts = _eventTimestamp(map);
   final String? levelStr = map["level"] as String?;
   final DebugLevel level = switch (levelStr) {
     "trace" => DebugLevel.trace,

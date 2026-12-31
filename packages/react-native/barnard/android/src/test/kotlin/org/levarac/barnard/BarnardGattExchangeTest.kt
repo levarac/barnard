@@ -143,6 +143,17 @@ internal class BarnardGattExchangeTest {
         assertTrue(until.getValue(device.address) == deadline)
     }
 
+    @Test
+    fun reconfiguringTimingRetiresInFlightRead() {
+        field("activeGatt").set(controller, gatt)
+        controller.configure(
+            BarnardCrypto.EninMode.FIXED_LENGTH, 600L, BarnardCrypto.BeaconChainConfig(), null
+        )
+        assertNull(field("activeGatt").get(controller))
+        callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+        assertTrue((field("knownPeers").get(controller) as Map<*, *>).isEmpty())
+    }
+
     private fun armWatchdog() {
         val arm = controller.javaClass.declaredMethods.single { it.name == "armConnectWatchdog" }
         arm.isAccessible = true
