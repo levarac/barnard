@@ -37,3 +37,12 @@ class DeviceLab(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("SCAN_TIMEOUT_SECONDS must", result.stdout)
         self.assertNotIn("build app", result.stdout)
+
+    def test_term_stops_after_cleanup(self):
+        build = self.executable("build", 'kill -TERM "$PPID"')
+        adb = self.executable("adb", 'echo "$*" >> "$OUTPUT_DIR/calls"\nexit 0')
+        result = self.loop(GRADLEW=build, ADB=adb, TEST_APK="absent")
+        self.assertEqual(result.returncode, 143, result.stdout)
+        calls = (self.root / "calls").read_text()
+        self.assertEqual(calls.count("force-stop"), 2)
+        self.assertNotIn("reconnect", calls)

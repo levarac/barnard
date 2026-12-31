@@ -77,7 +77,9 @@ cleanup() {
   "$ADB" -s "$ADV_SERIAL" shell am force-stop "$APP_ID" >/dev/null 2>&1
   "$ADB" -s "$SCAN_SERIAL" shell am force-stop "$APP_ID" >/dev/null 2>&1
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 device_ready() {
   serial="$1"
