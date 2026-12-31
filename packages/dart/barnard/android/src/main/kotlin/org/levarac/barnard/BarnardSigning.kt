@@ -386,8 +386,8 @@ internal object BarnardSigning {
 
     fun classifyWalletSignature(signature: ByteArray): WalletSignatureClassification =
         when {
-            signature.size == 65 -> WalletSignatureClassification.VALID_EOA_SHAPE
             signature.size >= ERC6492_MAGIC.size && signature.copyOfRange(signature.size - ERC6492_MAGIC.size, signature.size).contentEquals(ERC6492_MAGIC) -> WalletSignatureClassification.SMART_WALLET_UNSUPPORTED
+            signature.size == 65 -> WalletSignatureClassification.VALID_EOA_SHAPE
             else -> WalletSignatureClassification.INVALID
         }
 
