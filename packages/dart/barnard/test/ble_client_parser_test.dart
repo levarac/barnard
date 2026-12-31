@@ -179,11 +179,22 @@ void main() {
       expect(() => parseBarnardEvent(m), throwsFormatException);
     });
 
-    test("missing enin defaults to 0", () {
+    test("only explicit zero ENIN is accepted", () {
       final Map<Object?, Object?> m = Map<Object?, Object?>.from(baseMap);
-      m.remove("enin");
+      m["enin"] = 0;
       final DetectionEvent d = parseBarnardEvent(m) as DetectionEvent;
       expect(d.enin, equals(0));
+      m.remove("enin");
+      expect(() => parseBarnardEvent(m), throwsFormatException);
+    });
+
+    test("both observation types require RSSI and ENIN", () {
+      for (final type in ["detection", "rssi_update"]) {
+        for (final field in ["rssi", "enin"]) {
+          final m = {...baseMap, "type": type}..remove(field);
+          expect(() => parseBarnardEvent(m), throwsFormatException);
+        }
+      }
     });
 
     test("payloadRaw is hex-decoded", () {

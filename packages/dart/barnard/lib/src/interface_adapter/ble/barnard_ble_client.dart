@@ -453,6 +453,12 @@ BeaconChainConfig _parseBeaconChain(Object? value) {
   );
 }
 
+int _requiredInt(Map<Object?, Object?> map, String field) {
+  final value = map[field];
+  if (value is! int) throw FormatException("Expected integer $field");
+  return value;
+}
+
 DateTime _eventTimestamp(Map<Object?, Object?> map) {
   final value = map["timestamp"];
   if (value is! String) throw const FormatException("Missing event timestamp");
@@ -507,8 +513,8 @@ BarnardEvent parseBarnardEvent(Map<Object?, Object?> map) {
         timestamp: ts,
         rpid: rpid,
         reporterRpid: reporterRpid,
-        enin: (map["enin"] as int?) ?? 0,
-        rssi: (map["rssi"] as int?) ?? 0,
+        enin: _requiredInt(map, "enin"),
+        rssi: _requiredInt(map, "rssi"),
         detectedDisplayId: _validateDetectedDisplayId(map["detectedDisplayId"]),
         debugLocalName: map["debugLocalName"] as String?,
       );
@@ -529,9 +535,9 @@ BarnardEvent parseBarnardEvent(Map<Object?, Object?> map) {
       final String? detectedDisplayId = _validateDetectedDisplayId(
         map["detectedDisplayId"],
       );
-      final int rssi = (map["rssi"] as int?) ?? 0;
+      final int rssi = _requiredInt(map, "rssi");
       final int formatVersion = (map["formatVersion"] as int?) ?? 0;
-      final int enin = (map["enin"] as int?) ?? 0;
+      final int enin = _requiredInt(map, "enin");
       final String? payloadRawHex = map["payloadRaw"] as String?;
       final Uint8List? payloadRaw = payloadRawHex == null
           ? null
