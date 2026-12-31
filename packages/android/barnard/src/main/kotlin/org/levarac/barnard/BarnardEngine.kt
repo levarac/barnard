@@ -1900,6 +1900,11 @@ public class BarnardEngine(private val appContext: Context) {
                     releaseConnection(gatt)
                 }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                val address = gatt.device.address
+                val values = peripheralReadValues[address]
+                if (values != null && !values.waitingForEventInfo && !values.eventInfoOnly) {
+                    markGattResolutionFailed(address, "disconnected", recoverable = true)
+                }
                 releaseConnection(gatt)
             }
         }

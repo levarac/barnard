@@ -1264,6 +1264,10 @@ internal class BarnardController(
                     releaseConnection(gatt)
                 }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                val address = gatt.device.address
+                if (peripheralReadValues.containsKey(address)) {
+                    markGattResolutionFailed(address, "disconnected", recoverable = true)
+                }
                 releaseConnection(gatt)
             }
         }

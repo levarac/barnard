@@ -303,6 +303,25 @@ internal class BarnardGattExchangeTest {
     }
 
     @Test
+    fun successfulDisconnectWithPendingReadUsesRecoverableBackoff() {
+        controller.javaClass.getDeclaredMethod("enqueueConnect", android.bluetooth.BluetoothDevice::class.java, Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(controller, device, false)
+        val active = field("activeGatt").get(controller) as BluetoothGatt
+        val before = System.currentTimeMillis()
+        callback.onConnectionStateChange(active, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        assertNull(field("activeGatt").get(controller))
+        val until = field("resolutionBackoffUntilMs").get(controller) as Map<*, *>
+        assertTrue((until[device.address] as? Long ?: 0L) in (before + 30_000)..(System.currentTimeMillis() + 30_000))
+    }
+
+    @Test
+    fun disconnectWithoutPendingReadDoesNotBackOff() {
+        field("activeGatt").set(controller, gatt)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        assertTrue((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>).isEmpty())
+    }
+
+    @Test
     fun coolingPeerDoesNotDelayReadyPeer() {
         checkConnectionOrder(secondWaitMs = 0)
     }
