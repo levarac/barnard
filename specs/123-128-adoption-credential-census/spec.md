@@ -335,7 +335,12 @@ For one candidate domain, the SDK MUST:
 4. require the registry minimum eligible and qualified thresholds;
 5. choose only a unique top qualified count `Q` such that `2*Q > E`, where
    `E` is the shared local eligible denominator; and
-6. auto-adopt only when that winner is `open`.
+6. auto-adopt the winner only when every candidate is `open`.
+
+After the registry, domain and authority checks pass, the SDK checks
+admission mode before ranking candidates. If any candidate is `gated`, the
+SDK MUST return `requiresChooser` even if the winner is `open` and would
+have a unique qualified majority.
 
 Any registry-unverified, gated, stale, wrong-window, tie, no-majority,
 insufficient-evidence, or inconsistent-denominator case MUST show the chooser
