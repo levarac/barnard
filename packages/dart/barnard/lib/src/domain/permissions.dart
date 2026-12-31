@@ -11,20 +11,34 @@ class BarnardPermissionStatus {
     required this.blockedPermissions,
     required this.canScan,
     required this.canAdvertise,
-  });
+  }) : _complete = true;
+
+  const BarnardPermissionStatus._unavailable()
+    : platform = "unknown",
+      permissions = const {},
+      requiredPermissions = const [],
+      missingPermissions = const [],
+      requestablePermissions = const [],
+      blockedPermissions = const [],
+      canScan = false,
+      canAdvertise = false,
+      _complete = false;
 
   factory BarnardPermissionStatus.fromMap(Map<Object?, Object?> map) {
     final Map<String, BarnardPermissionDecision> permissions =
         <String, BarnardPermissionDecision>{};
     final Object? rawPermissions = map["permissions"];
-    if (rawPermissions is Map) {
-      rawPermissions.forEach((Object? key, Object? value) {
-        if (key == null) return;
-        permissions[key.toString()] = BarnardPermissionDecision.fromName(
-          value?.toString(),
-        );
-      });
+    if (rawPermissions is! Map ||
+        !_isStringList(map["requiredPermissions"]) ||
+        !_isStringList(map["missingPermissions"])) {
+      return const BarnardPermissionStatus._unavailable();
     }
+    rawPermissions.forEach((Object? key, Object? value) {
+      if (key == null) return;
+      permissions[key.toString()] = BarnardPermissionDecision.fromName(
+        value?.toString(),
+      );
+    });
 
     return BarnardPermissionStatus(
       platform: (map["platform"] as String?) ?? "unknown",
@@ -49,7 +63,17 @@ class BarnardPermissionStatus {
   final bool canScan;
   final bool canAdvertise;
 
-  bool get allGranted => missingPermissions.isEmpty;
+  final bool _complete;
+
+  bool get allGranted =>
+      _complete &&
+      missingPermissions.isEmpty &&
+      blockedPermissions.isEmpty &&
+      requestablePermissions.isEmpty &&
+      requiredPermissions.every(
+        (name) => permissions[name] == BarnardPermissionDecision.granted,
+      ) &&
+      permissions.values.every((value) => value == BarnardPermissionDecision.granted);
   bool get canRequest => requestablePermissions.isNotEmpty;
   bool get hasBlockedPermissions => blockedPermissions.isNotEmpty;
 }
@@ -73,6 +97,9 @@ enum BarnardPermissionDecision {
     };
   }
 }
+
+bool _isStringList(Object? value) =>
+    value is List && value.every((item) => item is String);
 
 List<String> _stringList(Object? value) {
   if (value is! List) return const <String>[];

@@ -324,7 +324,8 @@ For one candidate domain, the SDK MUST:
 
 1. verify signed B005 v2 bytes and Registry Event Definition binding;
 2. require all candidates to share the configured domain, window seconds,
-   policy epoch, current window, fresh observation (default at most 60
+   policy epoch, current window, credential validity at evaluation,
+   fresh observation (default at most 60
    seconds), and one authorized Census Authority key;
 3. reject `qualified > eligible`, unequal eligible denominators, or a sum of
    qualified candidate counts greater than the denominator;

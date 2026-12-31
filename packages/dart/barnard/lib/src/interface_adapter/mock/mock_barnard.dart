@@ -77,7 +77,7 @@ class MockBarnard implements BarnardClient {
     _debugBuffer = RingBuffer<BarnardDebugEvent>(2000);
 
     final int bufferMaxSamples =
-        _overrides?.bufferMaxSamples ?? const RssiConfig().bufferMaxSamples;
+        _overrides?.bufferMaxSamples ?? config.rssi.bufferMaxSamples;
     _rssiBuffer = RingBuffer<RssiSample>(bufferMaxSamples);
 
     _currentEventCode = _normalEventCode(config.eventCode);
@@ -239,6 +239,7 @@ class MockBarnard implements BarnardClient {
   @override
   Future<void> joinEvent(String eventCode) async {
     _ensureNotDisposed();
+    _clearAggregation();
     _currentEventCode = eventCode;
     _currentTek = BarnardCrypto.deriveTekForEvent(_deviceSecret, eventCode);
 
@@ -252,6 +253,7 @@ class MockBarnard implements BarnardClient {
   Future<void> leaveEvent() async {
     _ensureNotDisposed();
     final String? leftEvent = _currentEventCode;
+    _clearAggregation();
     _currentEventCode = null;
     _currentTek = BarnardCrypto.deriveTekForAnonymous(_deviceSecret);
 
@@ -357,7 +359,7 @@ class MockBarnard implements BarnardClient {
       _rssiBuffer.add(
         RssiSample(
           timestamp: now,
-          rpid: rpidPayload,
+          rpid: rpidPayload.asUnmodifiableView(),
           rssi: rssi,
           transport: peer.transport,
         ),
@@ -424,13 +426,13 @@ class MockBarnard implements BarnardClient {
       timestamp: now,
       transport: peer.transport,
       formatVersion: 1,
-      rpid: rpidPayload,
+      rpid: Uint8List.fromList(rpidPayload),
       reporterRpid: reporterRpid,
       detectedDisplayId: detectedDisplayId,
       rssi: rssi,
       enin: enin,
       rssiSummary: summary,
-      payloadRaw: rpidPayload,
+      payloadRaw: Uint8List.fromList(rpidPayload),
       debugLocalName: null,
     );
 

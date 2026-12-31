@@ -153,6 +153,27 @@ class SwiftMirrorFixtures(MirrorFixtures, unittest.TestCase):
     interpolated_comment = 'let text = "\\( %s 0 )"\n'
     platform_source = "import Foundation\nstruct Shared { let text: String; let bytes: Data }\n"
 
+    def test_core_rejects_unlisted_imports(self):
+        for target, source in (
+            ("BarnardCore", "import Network"),
+            ("BarnardCore", "#if os(Linux)\n@_exported import struct /* name */ Other.Widget\n#endif"),
+            ("BarnardCoreC", "import BarnardCore; import Dispatch"),
+        ):
+            with self.subTest(source=source):
+                path = self.origin / target / "Nested/Extra.swift"
+                self.write(path, source)
+                result = self.check()
+                (self.root / path).unlink()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(str(path), result.stdout)
+
+    def test_core_imports_by_target(self):
+        self.write(self.origin / "BarnardCore/Shared.swift",
+                   'import Dispatch\nimport CSecp256k1\n// import Other\nlet text = "import Other"\n')
+        self.write(self.origin / "BarnardCoreC/Exports.swift", "import BarnardCore\n")
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_extended_regex_syntax_fails_closed(self):
         self.write(self.origin / "NativeOnly.swift", self.missing_declaration)
         for source in (

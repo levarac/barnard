@@ -67,7 +67,12 @@ class BarnardB005EnvelopeV2Test {
         // would have wrongly accepted. The correct NFC check MUST reject it.
         val decomposedJamo = byteArrayOf(0xe1.toByte(), 0x84.toByte(), 0x80.toByte(), 0xe1.toByte(), 0x85.toByte(), 0xa1.toByte())
         val name = decomposedJamo + ByteArray(nameLength - decomposedJamo.size) { 'x'.code.toByte() }
+        // Hold recovery constant so changing the name cannot fail on the stale signature.
+        val recoverer = AlwaysAcceptingRecoverer(hex(v("authority_public_key")))
+        ByteArray(nameLength) { 'x'.code.toByte() }.copyInto(container, nameStart)
+        assertNotNull(BarnardB005EnvelopeV2.verify(container, 6_000_000, recoverer))
         name.copyInto(container, nameStart)
+        assertNull(BarnardB005EnvelopeV2.verify(container, 6_000_000, recoverer))
         assertNull(BarnardB005EnvelopeV2.verify(container, 6_000_000))
     }
 
@@ -479,6 +484,12 @@ class BarnardB005EnvelopeV2Test {
         )
         assertEquals(BarnardRegistryAgreement.Mismatched(setOf(BarnardRegistryMismatchField.VALIDITY_WINDOW)), BarnardB005EnvelopeV2.registryAgreement(misaligned, registryDefinition), "misaligned window must not agree")
 
+        // Only the start is misaligned. Truncating 3001 / 300 would admit ENIN 10.
+        assertEquals(
+            BarnardRegistryAgreement.Mismatched(setOf(BarnardRegistryMismatchField.VALIDITY_WINDOW)),
+            BarnardB005EnvelopeV2.registryAgreement(misaligned, registryDefinition.copy(validUntilUnixSeconds = 3599)),
+        )
+
         // Aligned: registry inclusive seconds [3000, 3599] covers exactly ENIN 10 ([3000, 3299])
         // and ENIN 11 ([3300, 3599]), i.e. the inclusive ENIN range [10, 11] -- accepted.
         // expectedFrom = ceilDiv(3000, 300) = 10. expectedThrough = floorDiv(3599 + 1, 300) - 1 =
@@ -639,6 +650,13 @@ class BarnardB005EnvelopeV2Test {
         // A negative validFromUnixSeconds must not agree, even with an envelope claiming ENIN [0, 1] inclusive
         // as unix seconds would suggest.
         assertEquals(BarnardRegistryAgreement.Mismatched(setOf(BarnardRegistryMismatchField.VALIDITY_WINDOW)), BarnardB005EnvelopeV2.registryAgreement(envelope, definition(validFrom = -1, validUntil = 299)), "negative validFromUnixSeconds must not agree")
+
+        // Cover both ENINs so only the negative start can cause a mismatch.
+        assertEquals(BarnardRegistryAgreement.Agrees, BarnardB005EnvelopeV2.registryAgreement(envelope, definition(0, 599)))
+        assertEquals(
+            BarnardRegistryAgreement.Mismatched(setOf(BarnardRegistryMismatchField.VALIDITY_WINDOW)),
+            BarnardB005EnvelopeV2.registryAgreement(envelope, definition(-1, 599)),
+        )
 
         // Long.MIN_VALUE must not crash the negation in the ceil-division of the start bound.
         assertEquals(BarnardRegistryAgreement.Mismatched(setOf(BarnardRegistryMismatchField.VALIDITY_WINDOW)), BarnardB005EnvelopeV2.registryAgreement(envelope, definition(validFrom = Long.MIN_VALUE, validUntil = 299)), "Long.MIN_VALUE validFrom must not crash and must not agree")
@@ -873,7 +891,9 @@ class BarnardB005EnvelopeV2Test {
             0xbf.toByte(), 0xd2.toByte(), 0x5e, 0x8c.toByte(), 0xd0.toByte(), 0x36, 0x41, 0x40,
         )
         val r = ByteArray(31) + byteArrayOf(1)
-        val acceptingKey = ByteArray(33) { 7 }
+        val acceptingKey = ByteArray(33) { 1 } // first synthetic authority
+        val low = buildSyntheticContainer(1, r + r + byteArrayOf(0))
+        assertNotNull(BarnardB005EnvelopeV2.verify(low, 1000, AlwaysAcceptingRecoverer(acceptingKey)))
         val signature = r + highS + byteArrayOf(0)
         val container = buildSyntheticContainer(1, signature)
         assertNull(BarnardB005EnvelopeV2.verify(container, 1000, AlwaysAcceptingRecoverer(acceptingKey)))
@@ -899,10 +919,21 @@ class BarnardB005EnvelopeV2Test {
         // Certificate signature is the last 64 bytes of the cert byte range (COSE_Sign1 bstr .size 64).
         val sigStart = certEnd - 64
         val r = ByteArray(31) + byteArrayOf(1)
+        val authority = hex(v("authority_public_key"))
+        val delegate = hex(v("v2_delegate_public_key"))
+        val outerR = envelope.copyOfRange(envelope.size - 65, envelope.size - 33)
+        val recoverer = object : BarnardB005PublicKeyRecovering {
+            override fun isValidCompressedKey(key: ByteArray) = true
+            override fun recover(recoveryId: Int, r: ByteArray, s: ByteArray, digest: ByteArray) =
+                if (r.contentEquals(outerR)) delegate else authority
+        }
         r.copyInto(envelope, sigStart)
+        r.copyInto(envelope, sigStart + 32)
+        val low = checkNotNull(BarnardB005EnvelopeV2.encodeContainer(1, envelope))
+        assertNotNull(BarnardB005EnvelopeV2.verify(low, 6_000_000, recoverer))
         highS.copyInto(envelope, sigStart + 32)
         val container = BarnardB005EnvelopeV2.encodeContainer(1, envelope) ?: error("container build failed")
-        assertNull(BarnardB005EnvelopeV2.verify(container, 6_000_000, AlwaysAcceptingRecoverer(ByteArray(33) { 7 })))
+        assertNull(BarnardB005EnvelopeV2.verify(container, 6_000_000, recoverer))
     }
 
     // --- CBOR builder overflow (P2) ---

@@ -100,6 +100,31 @@ final class BarnardEventInfoTests: XCTestCase {
     XCTAssertFalse(names.additionalEventsOmitted)
   }
 
+  func testRejectedLookupsDoNotExtendDiscoverySession() {
+    let budget = BarnardEventInfoRetryBudget()
+    let peer = UUID()
+    XCTAssertTrue(budget.canStart(UUID(), now: 0))
+    budget.recordSemanticUnavailable(peer, now: 240)
+    XCTAssertFalse(budget.canStart(peer, now: 299))
+    XCTAssertTrue(budget.canStart(peer, now: 300))
+  }
+
+  func testConnectionFailureConsumesAnAttemptBeforeAnyRead() {
+    let peer = UUID()
+    let budget = BarnardEventInfoRetryBudget()
+    XCTAssertTrue(budget.beginAttempt(peer, now: 0))
+    XCTAssertFalse(budget.canStart(peer, now: 1))
+    budget.endConnection(peer, now: 2)
+    XCTAssertFalse(budget.canStart(peer, now: 31))
+    XCTAssertTrue(budget.beginAttempt(peer, now: 32))
+    budget.endConnection(peer, now: 34)
+    XCTAssertTrue(budget.canConnect(peer, now: 65))
+    XCTAssertFalse(budget.retryDue(peer, now: 65))
+    XCTAssertFalse(budget.beginAttempt(peer, now: 65))
+    XCTAssertTrue(budget.canConnect(peer, now: 300))
+    XCTAssertTrue(budget.beginAttempt(peer, now: 300))
+  }
+
   func testRetryBudgetAllowsOnlyTwoTransportAttemptsWithThirtySecondBackoff() {
     let retries = BarnardEventInfoRetryBudget()
     let peer = UUID()
@@ -117,17 +142,29 @@ final class BarnardEventInfoTests: XCTestCase {
     retries.recordSuccessfulAttempt(peer, now: 1)
     XCTAssertFalse(retries.canStart(peer, now: 2))
 
-    retries.recordSemanticUnavailable(peer)
+    // Start a fresh session so the exhausted attempt count cannot mask this block.
+    retries.clearAll()
+    retries.recordSemanticUnavailable(peer, now: 900)
     XCTAssertFalse(retries.canStart(peer, now: 999))
-
     retries.clear(peer)
+    XCTAssertTrue(retries.canStart(peer, now: 999))
+    retries.recordSemanticUnavailable(peer, now: 999)
+    XCTAssertFalse(retries.canStart(peer, now: 1199))
+    XCTAssertTrue(retries.canStart(peer, now: 1200))
+
+    retries.clearAll()
     XCTAssertTrue(retries.canStart(peer, now: 0))
     _ = retries.recordRecoverableFailure(peer, now: 0)
-    retries.recordSemanticUnavailable(UUID())
+    let unavailable = UUID()
+    retries.recordSemanticUnavailable(unavailable, now: 0)
+    XCTAssertFalse(retries.canStart(peer, now: 1))
+    XCTAssertFalse(retries.canStart(unavailable, now: 1))
     retries.clearAll()
     XCTAssertTrue(retries.canStart(peer, now: 0))
 
+    XCTAssertTrue(retries.canStart(unavailable, now: 0))
     retries.recordSemanticUnavailable(peer, now: 0)
+    XCTAssertFalse(retries.canStart(peer, now: 299))
     XCTAssertTrue(retries.canStart(peer, now: 300))
   }
 

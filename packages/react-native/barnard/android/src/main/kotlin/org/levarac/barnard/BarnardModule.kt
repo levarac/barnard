@@ -105,6 +105,9 @@ class BarnardModule(reactContext: ReactApplicationContext) :
             }
             val missing = ctrl.requiredRuntimePermissions().filter { !ctrl.hasPermission(it) }
             if (missing.isEmpty()) {
+                val pending = pendingPermissionPromise
+                pendingPermissionPromise = null
+                pending?.resolve(ctrl.getPermissionStatus(currentActivity))
                 promise.resolve(ctrl.getPermissionStatus(currentActivity))
                 return
             }
@@ -132,12 +135,12 @@ class BarnardModule(reactContext: ReactApplicationContext) :
             }
 
             pendingPermissionPromise = promise
-            ctrl.markPermissionsRequested(requestable)
             permissionActivity.requestPermissions(
                 requestable.toTypedArray(),
                 permissionRequestCode,
                 this
             )
+            ctrl.markPermissionsRequested(requestable)
         } catch (e: Exception) {
             pendingPermissionPromise = null
             promise.reject("E_REQUEST_PERMISSIONS", e.message, e)

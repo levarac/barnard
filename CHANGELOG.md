@@ -10,6 +10,15 @@ PRs, resolved issues, and `specs/` changes by
 `.github/workflows/release-notes.yml`; the entries here are the input the release
 driver draws the drafted summary from (see `RELEASING.md`).
 
+## Unreleased
+
+### Changed
+
+- **The event display name belongs to the joined event.** Joining another
+  event or leaving now clears the name set with `configureEventInfoServing`,
+  so B005 cannot carry one event's name with another event's hash. Join the
+  event first, then set its name.
+
 ## 0.10.0 — 2026-12-12
 
 *Correction added on 2026-12-12 after the v0.10.0 tag was cut. The tagged
