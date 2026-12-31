@@ -98,6 +98,8 @@ export class BarnardIdentity {
    * `displayIdHex` must be 8 hex chars (4 bytes), matching `getMyDisplayId()`.
    */
   async proveKeyBinding(eventCode: string, displayIdHex: string): Promise<BarnardSignature> {
+    requireHex(displayIdHex, 'displayIdHex');
+    if (displayIdHex.length !== 8) throw new RangeError('Expected a four-byte display ID');
     return BarnardIdentityModule.proveKeyBinding(eventCode, displayIdHex);
   }
 }

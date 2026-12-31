@@ -80,7 +80,7 @@ class BarnardIdentity: NSObject {
     resolve: RCTPromiseResolveBlock,
     reject: RCTPromiseRejectBlock
   ) {
-    guard isHex(displayIdHex) else {
+    guard displayIdHex.utf8.count == 8, isHex(displayIdHex) else {
       reject("E_PROVE_KEY_BINDING", "Invalid hexadecimal display ID", nil)
       return
     }

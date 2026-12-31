@@ -181,3 +181,11 @@ it('validates proof hash and challenge before calling native', async () => {
   await expect(identity.proveRpidOwnership('event', 1, hash, '00'.repeat(65536))).rejects.toThrow();
   expect(nativeModule.proveRpidOwnership).not.toHaveBeenCalled();
 });
+
+it('requires a four-byte hex display ID', async () => {
+  const { BarnardIdentity, nativeModule } = setup();
+  for (const value of ['abc', 'gggggggg', '0011223344']) {
+    await expect(new BarnardIdentity().proveKeyBinding('event', value)).rejects.toThrow();
+  }
+  expect(nativeModule.proveKeyBinding).not.toHaveBeenCalled();
+});
