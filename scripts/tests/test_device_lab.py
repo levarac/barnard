@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -63,3 +64,23 @@ esac
         result = self.loop(GRADLEW=self.executable("build", "exit 0"), ADB=adb)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("RESULT=PASS", result.stdout)
+
+    def test_relative_app_dir_outside_example(self):
+        scripts = self.root / "example/scripts"
+        scripts.mkdir(parents=True)
+        runner = scripts / "run.sh"
+        shutil.copyfile(LOOP.parents[2] / "macos-lab-runner/scripts/run.sh", runner)
+        binary = self.executable("runner", 'echo "$1"')
+        target = scripts.parent / "local build/LabRunner.app/Contents/MacOS/BarnardLabRunner"
+        target.parent.mkdir(parents=True)
+        shutil.copy(binary, target)
+        self.executable("example/scripts/bundle.sh",
+                        'echo "$APP_DIR/LabRunner.app/Contents/MacOS/BarnardLabRunner"')
+        for skip in ("0", "1"):
+            result = subprocess.run(
+                ["bash", runner, "--help"], cwd=self.root,
+                env={"APP_DIR": "local build", "SKIP_BUILD": skip},
+                text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.strip(), "--help")

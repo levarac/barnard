@@ -20,6 +20,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXAMPLE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BINARY_NAME="BarnardLabRunner"
 APP_DIR="${APP_DIR:-$EXAMPLE_DIR/build}"
+# bundle.sh resolves relative output paths after changing to the example.
+case "$APP_DIR" in
+  /*) ;;
+  *) APP_DIR="$EXAMPLE_DIR/$APP_DIR" ;;
+esac
+export APP_DIR
 APP_BINARY="$APP_DIR/LabRunner.app/Contents/MacOS/$BINARY_NAME"
 
 BUILD_ONLY=0
