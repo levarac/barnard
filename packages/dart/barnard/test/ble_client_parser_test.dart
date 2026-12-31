@@ -280,4 +280,8 @@ void main() {
     status["requiredPermissions"] = [];
     expect(BarnardPermissionStatus.fromMap(status).allGranted, isTrue);
   });
+
+  test("missing event timestamps are rejected", () {
+    expect(() => parseBarnardEvent({"type": "error"}), throwsFormatException);
+  });
 }

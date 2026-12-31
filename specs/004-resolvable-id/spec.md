@@ -371,3 +371,9 @@ This is **not** part of the Barnard schema. Consumers customise the projection a
 
 The BLE client and mock retain the most recent `rssi.bufferMaxSamples`
 samples. Capacity must be positive. A mock override takes precedence.
+
+### Flutter method-channel decoding
+
+Every event, including a debug event, requires a timestamp. The Dart parser
+rejects incomplete records with a format error. The client forwards errors
+to the corresponding stream without buffering the record.

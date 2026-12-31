@@ -96,8 +96,9 @@ class BarnardBleClient implements BarnardClient {
   }
 
   Future<void> _attachStreams() async {
-    _eventsSub = _eventsChannel.receiveBroadcastStream().listen((dynamic data) {
-      final BarnardEvent event = parseBarnardEvent(_expectMap(data));
+    _eventsSub = _eventsChannel.receiveBroadcastStream().map((data) {
+      return parseBarnardEvent(_expectMap(data));
+    }).listen((event) {
       if (event is StateEvent) _state = event.state;
       if (event is DetectionEvent) {
         if (!isUsableBleRssi(event.rssi)) return;
@@ -113,15 +114,14 @@ class BarnardBleClient implements BarnardClient {
         return;
       }
       _eventsController.add(event);
-    });
+    }, onError: _eventsController.addError);
 
-    _debugEventsSub = _debugEventsChannel.receiveBroadcastStream().listen((
-      dynamic data,
-    ) {
-      final BarnardDebugEvent event = _parseDebugEvent(_expectMap(data));
+    _debugEventsSub = _debugEventsChannel.receiveBroadcastStream().map((data) {
+      return _parseDebugEvent(_expectMap(data));
+    }).listen((event) {
       _debugBuffer.add(event);
       _debugEventsController.add(event);
-    });
+    }, onError: _debugEventsController.addError);
   }
 
   @override
@@ -453,15 +453,19 @@ BeaconChainConfig _parseBeaconChain(Object? value) {
   );
 }
 
+DateTime _eventTimestamp(Map<Object?, Object?> map) {
+  final value = map["timestamp"];
+  if (value is! String) throw const FormatException("Missing event timestamp");
+  return DateTime.parse(value);
+}
+
 /// Parse a v2 event payload. Byte-valued fields are hex-encoded lowercase.
 ///
 /// Exposed for integration testing and host-app consumers that need to
 /// decode method-channel payloads outside of the default stream handler.
 BarnardEvent parseBarnardEvent(Map<Object?, Object?> map) {
   final String? type = map["type"] as String?;
-  final DateTime ts = DateTime.parse(
-    (map["timestamp"] as String?) ?? DateTime.now().toIso8601String(),
-  );
+  final DateTime ts = _eventTimestamp(map);
   switch (type) {
     case "state":
       final Map<Object?, Object?> state = _expectMap(map["state"]);
@@ -564,9 +568,7 @@ BarnardEvent parseBarnardEvent(Map<Object?, Object?> map) {
 }
 
 BarnardDebugEvent _parseDebugEvent(Map<Object?, Object?> map) {
-  final DateTime ts = DateTime.parse(
-    (map["timestamp"] as String?) ?? DateTime.now().toIso8601String(),
-  );
+  final DateTime ts = _eventTimestamp(map);
   final String? levelStr = map["level"] as String?;
   final DebugLevel level = switch (levelStr) {
     "trace" => DebugLevel.trace,

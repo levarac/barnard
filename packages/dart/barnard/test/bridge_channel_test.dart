@@ -59,4 +59,17 @@ void main() {
     expect((await client.getPermissionStatus()).allGranted, isFalse);
     expect((await client.requestPermissions()).allGranted, isFalse);
   });
+
+  test("missing debug timestamps reach the stream as errors", () async {
+    final client = await BarnardBleClient.create();
+    addTearDown(client.dispose);
+    final result = expectLater(client.debugEvents, emitsError(isA<FormatException>()));
+    await messenger.handlePlatformMessage(
+      "barnard/debugEvents",
+      const StandardMethodCodec().encodeSuccessEnvelope({"name": "sample"}),
+      null,
+    );
+    await result;
+    expect(client.getDebugBuffer(), isEmpty);
+  });
 }
