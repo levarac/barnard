@@ -50,7 +50,7 @@ def lexical_views(text, suffix):
             return len(text) if end < 0 else end
         depth, pos = 1, start + 2
         while pos < len(text) and depth:
-            if text.startswith("/*", pos):
+            if suffix != ".java" and text.startswith("/*", pos):
                 depth += 1
                 pos += 2
             elif text.startswith("*/", pos):
