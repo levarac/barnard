@@ -172,6 +172,7 @@ The iOS native twin remains out of scope until iOS devices join the lab.
 - **FR-IOS-002**: If background Scan/Advertise is ever supported, host apps MUST provide `UIBackgroundModes` (`bluetooth-central` / `bluetooth-peripheral`) (documented requirement)
 - **FR-IOS-003**: iOS implementation SHOULD allow State Restoration (`CBCentralManagerOptionRestoreIdentifierKey` / `CBPeripheralManagerOptionRestoreIdentifierKey`) when needed
 - **FR-IOS-004**: iOS wrappers MUST defer `CBCentralManager` / `CBPeripheralManager` construction until an explicit host-app action to avoid Bluetooth permission prompts during app launch
+- **FR-IOS-005**: When Advertise is pending, calling `startAdvertise()` from the `bluetooth_not_ready` handler MUST keep the request pending without repeating that notification. Advertise starts when Bluetooth becomes ready unless the host stops it first.
 - **FR-ANDROID-001**: Android packages MUST ship manifest declarations for BLE Scan, Advertise, Connect, legacy Bluetooth, legacy location, and BLE feature support so host apps receive them through manifest merge
 - **FR-ANDROID-002**: Android 12+ `BLUETOOTH_SCAN` MUST use `neverForLocation` by default so BLE Scan does not require location permission on API 31+
 - **FR-ANDROID-003**: The native Android example MUST provide a bounded two-device lab harness that proves Advertise-to-Scan rendezvous through `BarnardEngine` on real hardware before the first external consumer adopts the package

@@ -1887,7 +1887,7 @@ public class BarnardEngine(private val appContext: Context) {
             val values = peripheralReadValues[address]
             if (values?.waitingForDisplayId == true) {
                 emitDebug("warn", "gatt_b003_read_failed", mapOf("address" to address, "reason" to "timeout"))
-                completeGattExchange(gatt, releaseNow = true, timedOut = true)
+                completeGattExchange(gatt, releaseNow = true, interruption = "timeout")
                 return
             }
             if (values?.waitingForEventInfo == true) {
@@ -1913,6 +1913,14 @@ public class BarnardEngine(private val appContext: Context) {
             }
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 emitError("connect_failed", "status=$status", recoverable = true)
+            }
+            if ((status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) &&
+                peripheralReadValues[gatt.device.address]?.waitingForDisplayId == true
+            ) {
+                completeGattExchange(gatt, releaseNow = true, interruption = "disconnected")
+                return
+            }
+            if (status != BluetoothGatt.GATT_SUCCESS) {
                 val address = gatt.device?.address ?: ""
                 if (peripheralReadValues[address]?.waitingForEventInfo != true) {
                     markGattResolutionFailed(
@@ -2049,6 +2057,7 @@ public class BarnardEngine(private val appContext: Context) {
         private fun handleCharacteristicRead(gatt: BluetoothGatt, uuid: UUID, status: Int, value: ByteArray) {
             if (activeGatt !== gatt) return
             val address = gatt.device?.address ?: ""
+            if (uuid == displayIdCharUuid && peripheralReadValues[address]?.waitingForDisplayId != true) return
             val svc = gatt.getService(serviceUuid) ?: run {
                 finishConnection(gatt)
                 return
@@ -2186,7 +2195,7 @@ public class BarnardEngine(private val appContext: Context) {
             }
         }
 
-        private fun completeGattExchange(gatt: BluetoothGatt, releaseNow: Boolean = false, timedOut: Boolean = false) {
+        private fun completeGattExchange(gatt: BluetoothGatt, releaseNow: Boolean = false, interruption: String? = null) {
             val address = gatt.device?.address ?: ""
             val values = peripheralReadValues[address]
 
@@ -2204,7 +2213,7 @@ public class BarnardEngine(private val appContext: Context) {
                 )
                 if (stablePeerEnin == null) {
                     // A fresh ENIN requires another exchange before B005 can be read.
-                    if (!timedOut && values.eventInfoAttempt) eventInfoRetryBudget.releaseUnreadAttempt(address)
+                    if (values.eventInfoAttempt) eventInfoRetryBudget.releaseUnreadAttempt(address)
                     emitDebug("warn", "gatt_rpid_read_crossed_enin_boundary", mapOf(
                         "address" to address,
                         "startedAtMs" to values.rpidReadStartedAtMs,
@@ -2236,7 +2245,11 @@ public class BarnardEngine(private val appContext: Context) {
             }
 
             if (releaseNow) {
-                releaseConnection(gatt)
+                if (interruption != null && values?.eventInfoAttempt == true) {
+                    retryEventInfoRead(gatt, interruption, releaseNow = true)
+                } else {
+                    releaseConnection(gatt)
+                }
                 return
             }
             val svc = gatt.getService(serviceUuid)

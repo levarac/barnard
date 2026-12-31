@@ -1213,6 +1213,13 @@ public final class BarnardEngine: NSObject {
 
   // MARK: - Advertise Control
 
+  func waitForAdvertisePower(_ state: CBManagerState) {
+    shouldStartAdvertiseWhenReady = true
+    emitDebug(level: "info", name: "advertise_waiting_for_powered_on", data: [
+      "state": state.rawValue,
+    ])
+  }
+
   private func startAdvertiseInternal() {
     let manager = ensurePeripheralManager()
     if isAdvertising {
@@ -1222,12 +1229,8 @@ public final class BarnardEngine: NSObject {
     }
     guard manager.state == .poweredOn else {
       if manager.state == .unknown || manager.state == .resetting {
-        shouldStartAdvertiseWhenReady = true
-        emitDebug(level: "info", name: "advertise_waiting_for_powered_on", data: [
-          "state": manager.state.rawValue,
-        ])
-      } else {
-        shouldStartAdvertiseWhenReady = false
+        waitForAdvertisePower(manager.state)
+      } else if !shouldStartAdvertiseWhenReady {
         emitConstraint(code: "bluetooth_not_ready", message: "PeripheralManager state=\(manager.state.rawValue)")
       }
       return
@@ -1418,6 +1421,8 @@ public final class BarnardEngine: NSObject {
       retryEventInfo()
     } else if let values = peripheralReadValues[id], !resolveGattTimeout(id, values: values) {
       retryBoundary()
+    } else if let values = peripheralReadValues[id], values.waitingForDisplayId, values.eventInfoAttempt {
+      retryEventInfo()
     } else {
       finish()
     }
@@ -1426,7 +1431,7 @@ public final class BarnardEngine: NSObject {
   func resolveGattTimeout(_ id: UUID, values: PeripheralGattValues) -> Bool {
     if values.waitingForDisplayId {
       emitDebug(level: "warn", name: "gatt_b003_read_failed", data: ["id": id.uuidString, "reason": "timeout"])
-      return resolveGattRpid(id, values: values, timedOut: true)
+      return resolveGattRpid(id, values: values)
     }
     // B005 shares the deadline and cannot change an already resolved or refused RPID.
     if values.rpid == nil {
@@ -1553,6 +1558,19 @@ public final class BarnardEngine: NSObject {
     peripheral.readValue(for: rpidCh)
   }
 
+  func recordGattRpid(_ id: UUID, value: Data, at completedAt: Date) {
+    peripheralReadValues[id]?.rpid = value
+    peripheralReadValues[id]?.rpidReadCompletedAt = completedAt
+    peripheralReadValues[id]?.waitingForDisplayId = true
+  }
+
+  func recordGattDisplayId(_ id: UUID, value: Data?) -> Bool {
+    guard peripheralReadValues[id]?.waitingForDisplayId == true else { return false }
+    peripheralReadValues[id]?.waitingForDisplayId = false
+    peripheralReadValues[id]?.detectedDisplayId = value?.count == 4 ? value : nil
+    return true
+  }
+
   private func readDisplayIdCharacteristic(for peripheral: CBPeripheral) {
     let id = peripheral.identifier
     guard let charMap = peripheralCharacteristics[id],
@@ -1565,7 +1583,6 @@ public final class BarnardEngine: NSObject {
       completeGattExchange(for: peripheral)
       return
     }
-    peripheralReadValues[id]?.waitingForDisplayId = true
     peripheral.readValue(for: displayIdCh)
   }
 
@@ -1585,7 +1602,7 @@ public final class BarnardEngine: NSObject {
   }
 
   // A read spanning two ENINs needs a fresh exchange.
-  func resolveGattRpid(_ id: UUID, values: PeripheralGattValues, timedOut: Bool = false) -> Bool {
+  func resolveGattRpid(_ id: UUID, values: PeripheralGattValues) -> Bool {
     if let rpidData = values.rpid {
       let rssi = discoveredRssi[id] ?? 0
       let completedAt = values.rpidReadCompletedAt ?? Date()
@@ -1597,7 +1614,7 @@ public final class BarnardEngine: NSObject {
         beaconChain: beaconChain
       ) else {
         // A fresh ENIN requires another exchange before B005 can be read.
-        if !timedOut && values.eventInfoAttempt { eventInfoRetryBudget.releaseUnreadAttempt(id) }
+        if values.eventInfoAttempt { eventInfoRetryBudget.releaseUnreadAttempt(id) }
         emitDebug(level: "warn", name: "gatt_rpid_read_crossed_enin_boundary", data: [
           "id": id.uuidString,
           "startedAt": (values.rpidReadStartedAt ?? completedAt).timeIntervalSince1970,
@@ -1654,11 +1671,15 @@ public final class BarnardEngine: NSObject {
   }
 
   private func retryEventInfoRead(for peripheral: CBPeripheral, reason: String) {
-    let retry = eventInfoRetry(peripheral.identifier, reason: reason, now: Date()) { [weak self, weak peripheral] only in
-      guard let peripheral else { return }
-      self?.enqueueConnect(peripheral, eventInfoOnly: only)
-    }
+    scheduleEventInfoRetry(peripheral.identifier, reason: reason, now: Date())
     finishConnection(peripheral)
+  }
+
+  private func scheduleEventInfoRetry(_ id: UUID, reason: String, now: Date) {
+    let retry = eventInfoRetry(id, reason: reason, now: now) { [weak self] only in
+      guard let self, let peripheral = self.peripheralsById[id] else { return }
+      self.enqueueConnect(peripheral, eventInfoOnly: only)
+    }
     if let retry {
       DispatchQueue.main.asyncAfter(deadline: .now() + retry.delay, execute: retry.work)
     }
@@ -1676,8 +1697,15 @@ public final class BarnardEngine: NSObject {
   }
 
   func endGattAttempt(_ id: UUID, now: Date = Date()) {
-    if let values = peripheralReadValues[id], !values.waitingForEventInfo,
-       !isResolutionBackedOff(id, now: now) {
+    guard let values = peripheralReadValues[id] else { return }
+    if values.waitingForDisplayId {
+      if resolveGattRpid(id, values: values) {
+        if values.eventInfoAttempt { scheduleEventInfoRetry(id, reason: "disconnected", now: now) }
+      } else if let peripheral = activePeripheral, peripheral.identifier == id {
+        lastConnectAttemptAt.removeValue(forKey: id)
+        pendingBoundaryRetryPeripherals[id] = peripheral
+      }
+    } else if !values.waitingForEventInfo, !isResolutionBackedOff(id, now: now) {
       markGattResolutionFailed(id, reason: "disconnected", recoverable: true)
     }
     clearGattAttempt(id, now: now)
@@ -2247,11 +2275,11 @@ extension BarnardEngine: CBPeripheralDelegate {
         return
       }
       if characteristic.uuid == displayIdCharacteristicUUID {
+        guard recordGattDisplayId(id, value: nil) else { return }
         emitDebug(level: "warn", name: "gatt_b003_read_failed", data: [
           "id": id.uuidString,
           "error": error.localizedDescription,
         ])
-        peripheralReadValues[id]?.detectedDisplayId = nil
         completeGattExchange(for: peripheral)
         return
       }
@@ -2316,8 +2344,7 @@ extension BarnardEngine: CBPeripheralDelegate {
       }
 
     case rpidCharacteristicUUID:
-      peripheralReadValues[id]?.rpid = value
-      peripheralReadValues[id]?.rpidReadCompletedAt = Date()
+      recordGattRpid(id, value: value, at: Date())
       emitDebug(level: "trace", name: "gatt_read_rpid", data: [
         "id": id.uuidString,
         "bytes": value.count,
@@ -2325,8 +2352,8 @@ extension BarnardEngine: CBPeripheralDelegate {
       readDisplayIdCharacteristic(for: peripheral)
 
     case displayIdCharacteristicUUID:
+      guard recordGattDisplayId(id, value: value) else { return }
       if value.count == 4 {
-        peripheralReadValues[id]?.detectedDisplayId = value
         emitDebug(level: "trace", name: "gatt_read_display_id", data: [
           "id": id.uuidString,
           "displayId": value.hexString,
@@ -2336,7 +2363,6 @@ extension BarnardEngine: CBPeripheralDelegate {
           "id": id.uuidString,
           "length": value.count,
         ])
-        peripheralReadValues[id]?.detectedDisplayId = nil
       }
       completeGattExchange(for: peripheral)
 
@@ -2360,10 +2386,16 @@ extension BarnardEngine: CBPeripheralManagerDelegate {
     updateGattServiceState(peripheral.state)
     resolvePendingPermissionCompletionsIfPossible()
     emitDebug(level: "info", name: "peripheral_state", data: ["state": peripheral.state.rawValue])
-    if peripheral.state == .poweredOn, shouldStartAdvertiseWhenReady {
-      startAdvertiseInternal()
-    } else if peripheral.state != .poweredOn, isAdvertising {
+    updateAdvertiseState(peripheral.state, start: startAdvertiseInternal)
+  }
+
+  func updateAdvertiseState(_ state: CBManagerState, start: () -> Void) {
+    if state == .poweredOn, shouldStartAdvertiseWhenReady {
+      start()
+    } else if state != .poweredOn, isAdvertising {
       stopAdvertiseInternal()
+    } else if shouldStartAdvertiseWhenReady, state != .unknown, state != .resetting {
+      emitConstraint(code: "bluetooth_not_ready", message: "PeripheralManager state=\(state.rawValue)")
     }
   }
 

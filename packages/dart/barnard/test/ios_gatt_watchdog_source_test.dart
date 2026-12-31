@@ -18,6 +18,22 @@ void main() {
         path: "../../react-native/barnard/ios/BarnardBleController.swift",
       ),
     ]) {
+      test("${source.name} preserves a pending Advertise on synchronous retry", () {
+        final String start = _sliceBetween(
+          File(source.path).readAsStringSync(),
+          "if isAdvertising {",
+          "var ad: [String: Any]",
+        );
+        final String unavailable = _sliceBetween(
+          start,
+          "guard manager.state == .poweredOn else {",
+          "return",
+        );
+        expect(unavailable, isNot(contains("shouldStartAdvertiseWhenReady = false")));
+        expect(unavailable, contains("else if !shouldStartAdvertiseWhenReady"));
+        expect(unavailable, contains('emitConstraint(code: "bluetooth_not_ready"'));
+      });
+
       test("${source.name} ignores a stale disconnect after reset", () {
         final String text = File(source.path).readAsStringSync();
         final String disconnect = _sliceBetween(
@@ -77,6 +93,8 @@ void main() {
           source.finishConnectionEndMarker,
         );
         expect(finishConnection, isNot(contains("cancelConnectWatchdog()")));
+        expect(finishConnection, contains("centralManager?.cancelPeripheralConnection(peripheral)"));
+        expect(finishConnection, isNot(contains("peripheral.state != .disconnected")));
 
         final String didFailToConnect = _sliceBetween(
           text,

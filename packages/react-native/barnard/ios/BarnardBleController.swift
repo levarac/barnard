@@ -470,8 +470,7 @@ final class BarnardBleController: NSObject {
         emitDebug(level: "info", name: "advertise_waiting_for_powered_on", data: [
           "state": manager.state.rawValue,
         ])
-      } else {
-        shouldStartAdvertiseWhenReady = false
+      } else if !shouldStartAdvertiseWhenReady {
         emitConstraint(code: "bluetooth_not_ready", message: "PeripheralManager state=\(manager.state.rawValue)")
       }
       return
@@ -1165,7 +1164,9 @@ extension BarnardBleController: CBCentralManagerDelegate {
     cancelConnectWatchdog()
     let id = peripheral.identifier
     // finishConnection removes the read state before an intentional disconnect.
-    if peripheralReadValues[id] != nil {
+    if peripheralReadValues[id]?.rpid != nil {
+      completeGattExchange(for: peripheral)
+    } else if peripheralReadValues[id] != nil {
       markGattResolutionFailed(id, reason: "disconnected", recoverable: true)
     }
     peripheralCharacteristics.removeValue(forKey: id)
@@ -1224,6 +1225,8 @@ extension BarnardBleController: CBPeripheralDelegate {
 
   func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
     let id = peripheral.identifier
+    guard activePeripheral === peripheral, peripheralReadValues[id] != nil else { return }
+    if characteristic.uuid == displayIdCharacteristicUUID, peripheralReadValues[id]?.rpid == nil { return }
 
     // v2: B003 failure keeps detection flow alive (null detectedDisplayId).
     // B002/B004 failure drops the detection.
@@ -1352,6 +1355,8 @@ extension BarnardBleController: CBPeripheralManagerDelegate {
       startAdvertise(formatVersion: Int(formatVersion))
     } else if peripheral.state != .poweredOn, isAdvertising {
       stopAdvertise()
+    } else if shouldStartAdvertiseWhenReady, peripheral.state != .unknown, peripheral.state != .resetting {
+      emitConstraint(code: "bluetooth_not_ready", message: "PeripheralManager state=\(peripheral.state.rawValue)")
     }
   }
 

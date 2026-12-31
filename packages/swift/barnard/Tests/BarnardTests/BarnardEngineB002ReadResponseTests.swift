@@ -192,6 +192,93 @@ final class BarnardEngineGattTests: XCTestCase {
     engine.stopScan()
   }
 
+  func testDisconnectDuringDisplayIdReadReportsRpidOnce() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.startScanInternal(state: .poweredOn) {}
+    defer { engine.stopScan() }
+    let peer = UUID()
+    let now = Date()
+    var detections: [BarnardDetectionEvent] = []
+    engine.onEvent = { if case .detection(let event) = $0 { detections.append(event) } }
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+    engine.recordGattRpid(peer, value: Data(repeating: 1, count: 17), at: now)
+    engine.endGattAttempt(peer)
+    XCTAssertFalse(engine.recordGattDisplayId(peer, value: Data(repeating: 1, count: 4)))
+    engine.endGattAttempt(peer)
+    XCTAssertEqual(detections.count, 1)
+    let detection = try XCTUnwrap(detections.first)
+    XCTAssertEqual(detection.timestamp, now)
+    XCTAssertNil(detection.detectedDisplayId)
+    XCTAssertFalse(engine.isResolutionBackedOff(peer, now: now))
+    XCTAssertNil(engine.peripheralReadValues[peer])
+  }
+
+  func testInterruptedDisplayIdRetriesOnlyEventInfoAfterBackoff() {
+    for timeout in [false, true] {
+      let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+      let peer = UUID()
+      let now = Date()
+      XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+      engine.recordGattRpid(peer, value: Data(repeating: 1, count: 17), at: now)
+      var retries = 0
+      engine.onDebugEvent = { if $0.name == "gatt_event_info_unavailable" { retries += 1 } }
+      if timeout {
+        engine.handleGattTimeout(peer, retryEventInfo: {
+          _ = engine.eventInfoRetry(peer, reason: "timeout", now: now) { _ in }
+        }, retryBoundary: { XCTFail("Unexpected boundary") }, finish: { XCTFail("Missing B005 retry") })
+      } else {
+        engine.endGattAttempt(peer, now: now)
+      }
+      XCTAssertEqual(retries, 1)
+      XCTAssertFalse(engine.beginGattAttempt(peer, eventInfoOnly: true, now: now.addingTimeInterval(29)))
+      XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: true, now: now.addingTimeInterval(30)))
+      XCTAssertTrue(engine.beginEventInfoRead(peer, available: true))
+      XCTAssertNil(engine.eventInfoRetry(peer, reason: "timeout", now: now.addingTimeInterval(30)) { _ in })
+    }
+  }
+
+  func testDisplayIdTimeoutAcrossEninReleasesUnreadAttempt() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = UUID()
+    let now = Date()
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+    let values = BarnardEngine.PeripheralGattValues(
+      rpid: Data(repeating: 1, count: 17),
+      rpidReadStartedAt: Date(timeIntervalSince1970: 1799),
+      rpidReadCompletedAt: Date(timeIntervalSince1970: 1800),
+      waitingForDisplayId: true, eventInfoAttempt: true
+    )
+    XCTAssertFalse(engine.resolveGattTimeout(peer, values: values))
+    XCTAssertTrue(engine.eventInfoRetryBudget.canStart(peer, now: now.timeIntervalSince1970))
+  }
+
+  func testLateDisplayIdCannotResolveTheSameRpidAgain() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = UUID()
+    let now = Date()
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+    engine.recordGattRpid(peer, value: Data(repeating: 1, count: 17), at: now)
+    XCTAssertTrue(engine.recordGattDisplayId(peer, value: nil))
+    XCTAssertFalse(engine.recordGattDisplayId(peer, value: Data(repeating: 1, count: 4)))
+    XCTAssertNil(engine.peripheralReadValues[peer]?.detectedDisplayId)
+  }
+
+  func testStopAndLeaveDiscardPendingDisplayIdReads() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.joinEvent("fake-event")
+    engine.startScanInternal(state: .poweredOn) {}
+    var detections = 0
+    engine.onEvent = { if case .detection = $0 { detections += 1 } }
+    for reset in [engine.leaveEvent, engine.stopScan] {
+      let peer = UUID()
+      XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: Date()))
+      engine.recordGattRpid(peer, value: Data(repeating: 1, count: 17), at: Date())
+      reset()
+      engine.endGattAttempt(peer)
+      XCTAssertEqual(detections, 0)
+    }
+  }
+
   func testDisconnectBacksOffOnlyWithPendingRead() {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     let peer = UUID()
@@ -373,6 +460,13 @@ final class BarnardEngineGattTests: XCTestCase {
     XCTAssertTrue(events.isEmpty)
     XCTAssertTrue(engine.isResolutionBackedOff(id, now: now.addingTimeInterval(299)))
     XCTAssertFalse(engine.isResolutionBackedOff(id, now: Date().addingTimeInterval(301)))
+    let supported = BarnardEngine.PeripheralGattValues(rpid: Data(repeating: 1, count: 17))
+    XCTAssertTrue(engine.resolveGattRpid(id, values: supported))
+    engine.emitRssiUpdate(peripheralId: id, rssi: -60, timestamp: now)
+    XCTAssertEqual(events.count, 2)
+    guard case .detection = events.first, case .rssiUpdate = events.last else {
+      return XCTFail()
+    }
   }
 
   func testDisplayIdTimeoutEmitsOnceAtB002TimeAndEventInfoTimeoutDoesNotRepeatIt() throws {
@@ -392,6 +486,35 @@ final class BarnardEngineGattTests: XCTestCase {
     values.waitingForDisplayId = false
     XCTAssertTrue(engine.resolveGattTimeout(id, values: values))
     XCTAssertEqual(detections.count, 1)
+  }
+
+  func testPendingAdvertiseReportsSettledConstraintsAndStartsWhenReady() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    var codes: [String] = []
+    engine.onEvent = { if case .constraint(let event) = $0 { codes.append(event.code) } }
+    var starts = 0
+    func update(_ state: CBManagerState) {
+      engine.updateAdvertiseState(state) { starts += 1 }
+    }
+    update(.poweredOff)
+    engine.waitForAdvertisePower(.unknown)
+    update(.unknown)
+    update(.resetting)
+    XCTAssertTrue(codes.isEmpty)
+    for state in [CBManagerState.poweredOff, .unauthorized, .unsupported] {
+      codes.removeAll()
+      update(state)
+      XCTAssertEqual(codes, ["bluetooth_not_ready"])
+      XCTAssertEqual(starts, 0)
+    }
+    update(.poweredOn)
+    XCTAssertEqual(starts, 1)
+    engine.stopAdvertise()
+    codes.removeAll()
+    update(.poweredOff)
+    update(.poweredOn)
+    XCTAssertTrue(codes.isEmpty)
+    XCTAssertEqual(starts, 1)
   }
 
   func testRegistrationRetriesAfterFailureAndResetButNotPowerOff() throws {
