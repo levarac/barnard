@@ -205,6 +205,21 @@ final class BarnardEngineGattTests: XCTestCase {
     XCTAssertFalse(engine.isResolutionBackedOff(peer, now: Date()))
   }
 
+  func testDisconnectDuringEventInfoReadBacksOffOnlyEventInfo() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = UUID()
+    let now = Date()
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+    let resolved = BarnardEngine.PeripheralGattValues(rpid: Data(repeating: 1, count: 17))
+    XCTAssertTrue(engine.resolveGattRpid(peer, values: resolved))
+    XCTAssertTrue(engine.beginEventInfoRead(peer, available: true))
+    engine.endGattAttempt(peer, now: now)
+    XCTAssertNil(engine.peripheralReadValues[peer])
+    XCTAssertFalse(engine.isResolutionBackedOff(peer, now: now))
+    XCTAssertFalse(engine.eventInfoRetryBudget.retryDue(peer, now: now.timeIntervalSince1970 + 29))
+    XCTAssertTrue(engine.eventInfoRetryBudget.retryDue(peer, now: now.timeIntervalSince1970 + 30))
+  }
+
   func testPreReadFailuresExhaustOnlyEventInfoAtConnectionStart() {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     let peer = UUID()

@@ -154,14 +154,16 @@ connect queue.
 A callback from a retired connection MUST NOT release a newer connection
 to the same peer. An unexpected disconnect MUST release the active slot
 even if the Central has not processed the connection notification yet.
-A delayed B004 read belongs to the connection that
-scheduled it and MUST NOT run after that connection ends.
+A delayed B004 read MUST NOT run after the connection that scheduled it ends.
 
 A per-peer cooldown MUST NOT delay a queued peer that is ready. If all
 queued peers are cooling down, the Central MUST resume at the earliest
-expiry. An unexpected disconnect with a pending GATT read counts as a
-recoverable failure for that peer. An intentional disconnect after completion
-or a boundary crossing does not.
+expiry. An unexpected disconnect during RPID resolution counts as a
+recoverable failure for that peer, even when the platform reports success.
+An intentional disconnect after completion or a boundary crossing does not
+count as a failure. Once resolution finishes, a disconnect during the
+optional B005 read MUST NOT change the resolution backoff. The B005 retry
+limits still apply.
 
 This prevents one stalled iOS CoreBluetooth exchange from permanently blocking
 all later Scan results from reaching GATT resolution.

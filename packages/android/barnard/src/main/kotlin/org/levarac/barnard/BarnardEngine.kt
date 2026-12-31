@@ -1914,12 +1914,14 @@ public class BarnardEngine(private val appContext: Context) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 emitError("connect_failed", "status=$status", recoverable = true)
                 val address = gatt.device?.address ?: ""
-                markGattResolutionFailed(
-                    address = address,
-                    reason = "connect_failed",
-                    recoverable = true,
-                    extra = mapOf("status" to status)
-                )
+                if (peripheralReadValues[address]?.waitingForEventInfo != true) {
+                    markGattResolutionFailed(
+                        address = address,
+                        reason = "connect_failed",
+                        recoverable = true,
+                        extra = mapOf("status" to status)
+                    )
+                }
                 releaseConnection(gatt)
                 return
             }

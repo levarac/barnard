@@ -315,6 +315,26 @@ internal class BarnardGattExchangeTest {
     }
 
     @Test
+    fun disconnectDuringEventInfoReadBacksOffOnlyEventInfo() {
+        for (status in listOf(BluetoothGatt.GATT_SUCCESS, BluetoothGatt.GATT_FAILURE)) {
+            val peer = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(
+                if (status == BluetoothGatt.GATT_SUCCESS) "02:00:00:00:00:02" else "02:00:00:00:00:03"
+            )
+            controller.javaClass.getDeclaredMethod(
+                "enqueueConnect", BluetoothDevice::class.java, Boolean::class.javaPrimitiveType
+            ).apply { isAccessible = true }.invoke(controller, peer, false)
+            val active = field("activeGatt").get(controller) as BluetoothGatt
+            val pending = (field("peripheralReadValues").get(controller) as Map<*, *>)[peer.address]!!
+            pending.javaClass.getDeclaredField("waitingForEventInfo").apply { isAccessible = true }.setBoolean(pending, true)
+            callback.onConnectionStateChange(active, status, BluetoothProfile.STATE_DISCONNECTED)
+            assertNull(field("activeGatt").get(controller))
+            assertTrue((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>).isEmpty())
+            val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
+            assertTrue(budget.retryDue(peer.address, System.currentTimeMillis() + 31_000))
+        }
+    }
+
+    @Test
     fun disconnectWithoutPendingReadDoesNotBackOff() {
         field("activeGatt").set(controller, gatt)
         callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)

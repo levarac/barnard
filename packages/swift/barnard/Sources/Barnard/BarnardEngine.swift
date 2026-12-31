@@ -1676,7 +1676,8 @@ public final class BarnardEngine: NSObject {
   }
 
   func endGattAttempt(_ id: UUID, now: Date = Date()) {
-    if peripheralReadValues[id] != nil && !isResolutionBackedOff(id, now: now) {
+    if let values = peripheralReadValues[id], !values.waitingForEventInfo,
+       !isResolutionBackedOff(id, now: now) {
       markGattResolutionFailed(id, reason: "disconnected", recoverable: true)
     }
     clearGattAttempt(id, now: now)
