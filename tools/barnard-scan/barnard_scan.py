@@ -39,7 +39,8 @@ EVENT_CODE_HASH_UUID = "0000b004-0000-1000-8000-00805f9b34fb"
 
 
 def _enin_from_timestamp(ts: datetime) -> int:
-    return int(ts.timestamp()) // 600
+    # Spec 004, default fixedLength mode.
+    return int(ts.timestamp()) // 300
 
 
 @dataclass

@@ -46,7 +46,7 @@ DECLARATIONS = {
 NON_NAMES = {"class", "interface", "func", "var", "let", "subscript"}
 
 
-def lexical_views(text):
+def lexical_views(text, suffix):
     """Return code and conservative references, preserving offsets and newlines."""
     code = list(text)
     references = list(text)
@@ -60,7 +60,7 @@ def lexical_views(text):
             return len(text) if end < 0 else end
         depth, pos = 1, start + 2
         while pos < len(text) and depth:
-            if text.startswith("/*", pos):
+            if suffix != ".java" and text.startswith("/*", pos):
                 depth += 1
                 pos += 2
             elif text.startswith("*/", pos):
@@ -99,9 +99,9 @@ def lexical_views(text):
         while pos < len(text):
             if text.startswith(delimiter, pos):
                 return pos + len(delimiter)
-            if text.startswith(swift_interpolation, pos):
+            if suffix == ".swift" and text.startswith(swift_interpolation, pos):
                 pos = interpolation_end(pos + len(swift_interpolation), "(")
-            elif text.startswith("${", pos):
+            elif suffix == ".kt" and text.startswith("${", pos):
                 pos = interpolation_end(pos + 2, "{")
             elif text[pos] == "\\" and not hashes and quote != '"""':
                 pos += 2
@@ -175,7 +175,7 @@ def check(root, language):
         if language == "swift" and "#/" in text:
             # Fail before comment erasure can hide references or declarations.
             raise ValueError(f"unsupported Swift extended regex (#/) in source: {path}")
-        return lexical_views(text)
+        return lexical_views(text, path.suffix)
 
     invalid_imports = []
 

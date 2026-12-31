@@ -71,8 +71,10 @@ final class B005EnvelopeVerifierTests: XCTestCase {
 
   func testMalformedAndOversizedInputFailWithOnlySanitizedMessage() throws {
     let malformed = #"{"signedEnvelopeHex":"zz","currentEnin":6000000}"#
-    let oversized = #"{"signedEnvelopeHex":"# + String(repeating: "0", count: 4_096) + #"","currentEnin":6000000}"#
+    let oversized = request(signedEnvelopeHex: String(repeating: "0", count: 4_096), currentEnin: 6_000_000)
 
+    let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(oversized.utf8)) as? [String: Any])
+    XCTAssertEqual(object["signedEnvelopeHex"] as? String, String(repeating: "0", count: 4_096))
     for input in [malformed, oversized] {
       let result = run(input: input)
       XCTAssertNotEqual(result.status, 0)

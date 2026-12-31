@@ -281,7 +281,7 @@ def verify_container(container: bytes, current: int):
     if cert:
         assert any(recover_public_key(cert_digest, cert[-64:] + bytes([v])) == issuer for v in (0, 1))
     signer = recover_public_key(hashlib.sha256(b"barnard-b005-event-info:v1" + body).digest(), signature)
-    assert signer in ([delegate] if cert else keys)
+    assert signer in ([delegate] if cert else keys), "unexpected envelope signer"
     return event_id.hex(), signer.hex(), digest.hex()
 
 

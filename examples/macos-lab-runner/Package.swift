@@ -25,6 +25,7 @@ let package = Package(
                 .product(name: "BarnardCore", package: "barnard")
             ],
             path: "Sources/BarnardLabRunner"
-        )
+        ),
+        .testTarget(name: "BarnardLabRunnerTests", dependencies: ["BarnardLabRunner"])
     ]
 )

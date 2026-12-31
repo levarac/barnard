@@ -211,6 +211,8 @@ def check(schema_root: Path) -> tuple[list[str], int, int]:
 
     public_count = sum(scope == PUBLIC_SCOPE for scope in scopes_by_path.values())
     holder_count = sum(scope == HOLDER_SCOPE for scope in scopes_by_path.values())
+    if not documents and not failures:
+        failures.append(f"{schema_root}: no *.schema.json files found")
     return failures, public_count, holder_count
 
 

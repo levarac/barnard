@@ -139,6 +139,13 @@ class MirrorFixtures:
 
 
 class SwiftMirrorFixtures(MirrorFixtures, unittest.TestCase):
+    def test_literal_dollar_brace_does_not_hide_declaration(self):
+        self.write(self.origin / "Extra.swift", 'let s = "${"\nstruct NativeOnly {}\n')
+        self.reference(self.missing_reference)
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("NativeOnly", result.stdout)
+
     language = "swift"
     suffix = ".swift"
     origin = Path("packages/swift/barnard/Sources")
@@ -230,6 +237,13 @@ class SwiftMirrorFixtures(MirrorFixtures, unittest.TestCase):
 
 
 class AndroidMirrorFixtures(MirrorFixtures, unittest.TestCase):
+    def test_java_block_comment_ends_at_first_close(self):
+        self.write(self.origin / "Extra.java", "/* /* */ class NativeOnly {}\n")
+        self.reference(self.missing_reference)
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("NativeOnly", result.stdout)
+
     language = "android"
     suffix = ".kt"
     origin = Path("packages/android/barnard/src/main/kotlin/org/levarac/barnard")
