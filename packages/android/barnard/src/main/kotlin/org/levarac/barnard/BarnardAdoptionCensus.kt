@@ -514,7 +514,10 @@ public class BarnardRegistryEventDefinition(
             nowUnixSeconds < validUntilUnixSeconds && body.censusWindowSeconds == censusDomainPolicy.censusWindowSeconds &&
             census.unsignedBody.credentialId.contentEquals(credentialIdBytes) &&
             BarnardAdoptionWire.sha256(census.authorityPublicKey).contentEquals(censusDomainPolicy.authorizedAuthorityKeyHash) &&
-            censusDomainPolicy.structurallyValid && rotationFieldsAreStructurallyValid
+            censusDomainPolicy.structurallyValid && rotationFieldsAreStructurallyValid &&
+            (effectiveWindowIndex == null ||
+                (nowUnixSeconds / body.censusWindowSeconds.toULong() >= effectiveWindowIndex &&
+                    census.unsignedBody.windowIndex >= effectiveWindowIndex))
         ) BarnardRegistryVerification.VERIFIED else BarnardRegistryVerification.UNVERIFIED
     }
 

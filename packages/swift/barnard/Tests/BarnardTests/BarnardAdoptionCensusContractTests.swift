@@ -908,6 +908,27 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
     }
   }
 
+  func testReplacementRequiresEffectiveObservationAndSignedWindow() throws {
+    let vectors = try AdoptionCensusVectors.load()
+    let window = try vectors.uint64("replacement_effective_window")
+    let boundary = try vectors.uint64("replacement_boundary")
+    func bind(_ observed: UInt64, _ signedWindow: UInt64) throws -> BarnardVerifiedCensusCandidate {
+      let input = try candidateInput(
+        vectors, qualified: 4, eligible: 7, observedAt: observed, credentialAuthorityKey: 1,
+        windowIndex: signedWindow, effectiveWindow: window
+      )
+      return try BarnardVerifiedCensusCandidate.decodeAndBind(
+        b005Bytes: input.b005Bytes, registryDefinition: input.registryDefinition,
+        observedAtUnixSeconds: observed
+      )
+    }
+    XCTAssertThrowsError(try bind(boundary - 1, window - 1))
+    XCTAssertThrowsError(try bind(boundary - 1, window))
+    XCTAssertThrowsError(try bind(boundary, window - 1))
+    XCTAssertNoThrow(try bind(boundary, window))
+    XCTAssertNoThrow(try bind(boundary + 300, window + 1))
+  }
+
   private func domainPolicy(
     _ vectors: AdoptionCensusVectors,
     authorityPublicKey: Data? = nil
@@ -965,7 +986,8 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
     credentialAuthorityKey: Int,
     censusAuthorityKey: Int = 2,
     windowIndex: UInt64? = nil,
-    validUntil: UInt64 = 10_000
+    validUntil: UInt64 = 10_000,
+    effectiveWindow: UInt64? = nil
   ) throws -> BoundCandidateInput {
     let credentialAuthority = try authorityKey(vectors, index: credentialAuthorityKey)
     let censusAuthority = try authorityKey(vectors, index: censusAuthorityKey)
@@ -1013,7 +1035,9 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
       validFromUnixSeconds: credential.unsignedBody.validFromUnixSeconds,
       validUntilUnixSeconds: credential.unsignedBody.validUntilUnixSeconds,
       admissionMode: credential.unsignedBody.admissionMode,
-      censusDomainPolicy: try domainPolicy(vectors, authorityPublicKey: censusAuthority.publicKey)
+      censusDomainPolicy: try domainPolicy(vectors, authorityPublicKey: censusAuthority.publicKey),
+      replacesCredentialId: effectiveWindow == nil ? nil : Data(repeating: 1, count: 32),
+      effectiveWindowIndex: effectiveWindow
     )
     return BoundCandidateInput(b005Bytes: b005Bytes, registryDefinition: registryDefinition)
   }

@@ -571,6 +571,11 @@ public struct BarnardRegistryEventDefinition: Equatable {
       censusDomainPolicy.isStructurallyValid,
       rotationFieldsAreStructurallyValid
     else { return .unverified }
+    if let effectiveWindowIndex = effectiveWindowIndex,
+      nowUnixSeconds / UInt64(body.censusWindowSeconds) < effectiveWindowIndex
+        || census.unsignedBody.windowIndex < effectiveWindowIndex {
+      return .unverified
+    }
     return .verified
   }
 

@@ -86,3 +86,7 @@ decision_observed_at=1540
 decision_now=1550
 equivocation_qualified=1
 equivocation_second_winner=5
+
+# A replacement requires both the observation and the signed census to reach window 5.
+replacement_effective_window=5
+replacement_boundary=1500

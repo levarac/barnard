@@ -877,6 +877,25 @@ class BarnardAdoptionCensusContractTest {
         assertEquals(BarnardSelfCheckWindowResult.PRESENT_SWITCH_PROMPT, noPeerTracker.completeWindow(local.windowIndex + 3uL))
     }
 
+    @Test
+    fun replacementRequiresEffectiveObservationAndSignedWindow() {
+        val vectors = AdoptionCensusVectors.load()
+        val window = vectors.ulong("replacement_effective_window")
+        val boundary = vectors.ulong("replacement_boundary")
+        fun bind(observed: ULong, signedWindow: ULong): BarnardVerifiedCensusCandidate {
+            val input = candidateInput(
+                vectors, 4u, 7u, observed.toUInt(), credentialAuthorityKey = 1,
+                windowIndex = signedWindow, effectiveWindow = window,
+            )
+            return BarnardVerifiedCensusCandidate.decodeAndBind(input.b005Bytes, input.registryDefinition, observed)
+        }
+        assertThrows(BarnardAdoptionProtocolException::class.java) { bind(boundary - 1uL, window - 1uL) }
+        assertThrows(BarnardAdoptionProtocolException::class.java) { bind(boundary - 1uL, window) }
+        assertThrows(BarnardAdoptionProtocolException::class.java) { bind(boundary, window - 1uL) }
+        bind(boundary, window)
+        bind(boundary + 300uL, window + 1uL)
+    }
+
     private fun domainPolicy(
         vectors: AdoptionCensusVectors,
         authorityPublicKey: ByteArray? = null,
@@ -938,6 +957,7 @@ class BarnardAdoptionCensusContractTest {
         credentialAuthorityKey: Int,
         censusAuthorityKey: Int = 2,
         windowIndex: ULong? = null,
+        effectiveWindow: ULong? = null,
     ): BoundCandidateInput {
         val credentialAuthority = authorityKey(vectors, credentialAuthorityKey)
         val censusAuthority = authorityKey(vectors, censusAuthorityKey)
@@ -983,6 +1003,8 @@ class BarnardAdoptionCensusContractTest {
             validUntilUnixSeconds = credential.unsignedBody.validUntilUnixSeconds,
             admissionMode = credential.unsignedBody.admissionMode,
             censusDomainPolicy = domainPolicy(vectors, censusAuthority.publicKey),
+            replacesCredentialId = effectiveWindow?.let { ByteArray(32) { 1 } },
+            effectiveWindowIndex = effectiveWindow,
         )
         return BoundCandidateInput(b005Bytes, registryDefinition)
     }
