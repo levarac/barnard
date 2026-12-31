@@ -315,6 +315,9 @@ class BarnardEngineOwnEnvelopeV2Test {
         own[5] = (own[5].toInt() xor 0x01).toByte()
         engine.configureOwnEventInfoEnvelopeV2(own)
 
+        // A read advances the relay and would hide a missing teardown at configuration time.
+        assertFalse(engine.isRelayServing)
+        assertNull(engine.relayContainerForServing())
         assertArrayEquals(own, engine.eventInfoValueForRead())
         shadowOf(Looper.getMainLooper()).idle()
         // A supplied container is an own value for the #187 election gate too,
