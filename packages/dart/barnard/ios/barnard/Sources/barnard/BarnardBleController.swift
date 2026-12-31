@@ -742,17 +742,22 @@ final class BarnardBleController: NSObject {
         "id": id.uuidString,
         "seconds": self.connectTimeoutSeconds,
       ])
-      self.markGattResolutionFailed(
-        id,
-        reason: "gatt_exchange_timeout",
-        recoverable: true,
-        extra: ["seconds": self.connectTimeoutSeconds]
-      )
-      self.centralManager?.cancelPeripheralConnection(pinned)
-      self.peripheralCharacteristics.removeValue(forKey: id)
-      self.peripheralReadValues.removeValue(forKey: id)
-      self.lastDiscoveryNameById.removeValue(forKey: id)
+      if self.peripheralReadValues[id]?.rpid != nil {
+        self.emitDebug(level: "warn", name: "gatt_b003_read_failed", data: ["id": id.uuidString, "reason": "timeout"])
+        self.completeGattExchange(for: pinned)
+      } else {
+        if self.peripheralReadValues[id] != nil {
+          self.markGattResolutionFailed(
+            id,
+            reason: "gatt_exchange_timeout",
+            recoverable: true,
+            extra: ["seconds": self.connectTimeoutSeconds]
+          )
+        }
+        self.finishConnection(pinned)
+      }
       self.activePeripheral = nil
+      self.schedulePendingBoundaryRetry(for: id)
       self.pumpConnectQueue()
     }
     connectWatchdog = work

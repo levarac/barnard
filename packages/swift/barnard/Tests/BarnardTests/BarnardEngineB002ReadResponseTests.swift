@@ -137,6 +137,25 @@ final class BarnardEngineGattTests: XCTestCase {
     XCTAssertFalse(engine.isResolutionBackedOff(id, now: Date().addingTimeInterval(301)))
   }
 
+  func testDisplayIdTimeoutEmitsOnceAtB002TimeAndEventInfoTimeoutDoesNotRepeatIt() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let id = UUID()
+    let completed = Date(timeIntervalSince1970: 1799)
+    var detections: [BarnardDetectionEvent] = []
+    engine.onEvent = { if case .detection(let event) = $0 { detections.append(event) } }
+    var values = BarnardEngine.PeripheralGattValues(
+      rpid: Data(repeating: 1, count: 17), rpidReadStartedAt: completed,
+      rpidReadCompletedAt: completed, waitingForDisplayId: true
+    )
+    XCTAssertTrue(engine.resolveGattTimeout(id, values: values))
+    let detection = try XCTUnwrap(detections.first)
+    XCTAssertEqual(detection.timestamp, completed)
+    XCTAssertNil(detection.detectedDisplayId)
+    values.waitingForDisplayId = false
+    XCTAssertTrue(engine.resolveGattTimeout(id, values: values))
+    XCTAssertEqual(detections.count, 1)
+  }
+
   func testRegistrationRetriesAfterFailureAndResetButNotPowerOff() throws {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     var added: [CBMutableService] = []

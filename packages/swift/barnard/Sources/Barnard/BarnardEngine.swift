@@ -423,6 +423,7 @@ public final class BarnardEngine: NSObject {
     var rpidReadStartedAt: Date?
     var rpidReadCompletedAt: Date?
     var detectedDisplayId: Data?
+    var waitingForDisplayId = false
   }
 
   // MARK: - Known Peers (for high-rate RSSI updates)
@@ -1347,17 +1348,13 @@ public final class BarnardEngine: NSObject {
         "id": id.uuidString,
         "seconds": self.connectTimeoutSeconds,
       ])
-      self.markGattResolutionFailed(
-        id,
-        reason: "gatt_exchange_timeout",
-        recoverable: true,
-        extra: ["seconds": self.connectTimeoutSeconds]
-      )
-      self.centralManager?.cancelPeripheralConnection(pinned)
-      self.peripheralCharacteristics.removeValue(forKey: id)
-      self.peripheralReadValues.removeValue(forKey: id)
-      self.lastDiscoveryNameById.removeValue(forKey: id)
+      if let values = self.peripheralReadValues[id], !self.resolveGattTimeout(id, values: values) {
+        self.retryAfterRpidBoundaryCrossing(pinned)
+      } else {
+        self.finishConnection(pinned)
+      }
       self.activePeripheral = nil
+      self.schedulePendingBoundaryRetry(for: id)
       self.pumpConnectQueue()
     }
     connectWatchdog = work
@@ -1365,6 +1362,23 @@ public final class BarnardEngine: NSObject {
       deadline: .now() + connectTimeoutSeconds,
       execute: work
     )
+  }
+
+  func resolveGattTimeout(_ id: UUID, values: PeripheralGattValues) -> Bool {
+    if values.waitingForDisplayId {
+      emitDebug(level: "warn", name: "gatt_b003_read_failed", data: ["id": id.uuidString, "reason": "timeout"])
+      return resolveGattRpid(id, values: values)
+    }
+    // B005 shares the deadline and cannot change an already resolved or refused RPID.
+    if values.rpid == nil {
+      markGattResolutionFailed(
+        id,
+        reason: "gatt_exchange_timeout",
+        recoverable: true,
+        extra: ["seconds": connectTimeoutSeconds]
+      )
+    }
+    return true
   }
 
   private func cancelConnectWatchdog() {
@@ -1489,6 +1503,7 @@ public final class BarnardEngine: NSObject {
       completeGattExchange(for: peripheral)
       return
     }
+    peripheralReadValues[id]?.waitingForDisplayId = true
     peripheral.readValue(for: displayIdCh)
   }
 
@@ -1499,6 +1514,7 @@ public final class BarnardEngine: NSObject {
       return
     }
 
+    peripheralReadValues[id]?.waitingForDisplayId = false
     guard resolveGattRpid(id, values: values) else {
       retryAfterRpidBoundaryCrossing(peripheral)
       return
