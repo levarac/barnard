@@ -18,7 +18,9 @@ class BarnardBleClient implements BarnardClient {
     required BarnardState initialState,
     String? initialEventCode,
     required String initialMyDisplayId,
-  }) : _capabilities = capabilities,
+    required int bufferMaxSamples,
+  }) : _rssiBuffer = _BoundedBuffer<RssiSample>(bufferMaxSamples),
+       _capabilities = capabilities,
        _state = initialState,
        _currentEventCode = initialEventCode,
        _myDisplayId = initialMyDisplayId;
@@ -39,9 +41,7 @@ class BarnardBleClient implements BarnardClient {
 
   final _BoundedBuffer<BarnardDebugEvent> _debugBuffer =
       _BoundedBuffer<BarnardDebugEvent>(2000);
-  final _BoundedBuffer<RssiSample> _rssiBuffer = _BoundedBuffer<RssiSample>(
-    const RssiConfig().bufferMaxSamples,
-  );
+  final _BoundedBuffer<RssiSample> _rssiBuffer;
 
   final BarnardCapabilities _capabilities;
   BarnardState _state;
@@ -52,6 +52,9 @@ class BarnardBleClient implements BarnardClient {
   static Future<BarnardBleClient> create({
     BarnardConfig config = const BarnardConfig(),
   }) async {
+    if (config.rssi.bufferMaxSamples <= 0) {
+      throw RangeError.range(config.rssi.bufferMaxSamples, 1, null, "bufferMaxSamples");
+    }
     await _methods.invokeMethod<void>(
       "configure",
       _encodeBarnardConfig(config),
@@ -86,6 +89,7 @@ class BarnardBleClient implements BarnardClient {
       initialState: _parseState(stateMap),
       initialEventCode: eventCode,
       initialMyDisplayId: myDisplayId,
+      bufferMaxSamples: config.rssi.bufferMaxSamples,
     );
     await client._attachStreams();
     return client;

@@ -366,3 +366,8 @@ This is **not** part of the Barnard schema. Consumers customise the projection a
 - RFC 5869 (HKDF) — https://datatracker.ietf.org/doc/html/rfc5869
 - FIPS 197 (AES) — https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.197.pdf
 - Barnard issue #42 (this spec's primary source) — https://github.com/thegreeting/barnard/issues/42
+
+### Flutter RSSI retention
+
+The BLE client and mock retain the most recent `rssi.bufferMaxSamples`
+samples. Capacity must be positive. A mock override takes precedence.

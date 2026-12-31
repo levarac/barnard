@@ -77,7 +77,7 @@ class MockBarnard implements BarnardClient {
     _debugBuffer = RingBuffer<BarnardDebugEvent>(2000);
 
     final int bufferMaxSamples =
-        _overrides?.bufferMaxSamples ?? const RssiConfig().bufferMaxSamples;
+        _overrides?.bufferMaxSamples ?? config.rssi.bufferMaxSamples;
     _rssiBuffer = RingBuffer<RssiSample>(bufferMaxSamples);
 
     _currentEventCode = _normalEventCode(config.eventCode);
