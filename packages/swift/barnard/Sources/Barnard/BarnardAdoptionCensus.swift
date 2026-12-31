@@ -31,6 +31,13 @@ private enum BarnardAdoptionWire {
 
   static let zeroScalar = Secp256k1.UInt256(bytes: [UInt8](repeating: 0, count: 32))
 
+  static func authorityScalar(_ bytes: Data) throws -> Secp256k1.UInt256 {
+    guard bytes.count == 32 else { throw BarnardAdoptionProtocolError.invalidField }
+    let scalar = Secp256k1.UInt256(data: bytes)
+    guard scalar > zeroScalar, scalar < Secp256k1.N else { throw BarnardAdoptionProtocolError.invalidField }
+    return scalar
+  }
+
   static func appendUInt16(_ value: UInt16, to bytes: inout Data) {
     bytes.append(UInt8((value >> 8) & 0xff))
     bytes.append(UInt8(value & 0xff))
@@ -259,9 +266,8 @@ public struct BarnardAdoptionCredential: Equatable {
     unsignedBody: UnsignedBody,
     authorityPrivateKey: Data
   ) throws -> Data {
-    guard authorityPrivateKey.count == 32 else { throw BarnardAdoptionProtocolError.invalidField }
     let signature = BarnardSigning.signRecoverable(
-      privateKey: Secp256k1.UInt256(data: authorityPrivateKey),
+      privateKey: try BarnardAdoptionWire.authorityScalar(authorityPrivateKey),
       messageHash32: BarnardAdoptionWire.messageHash(
         domainTag: BarnardAdoptionWire.credentialDomainTag,
         body: unsignedBody.canonicalBytes()
@@ -373,9 +379,8 @@ public struct BarnardSignedWindowCensus: Equatable {
     unsignedBody: UnsignedBody,
     authorityPrivateKey: Data
   ) throws -> Data {
-    guard authorityPrivateKey.count == 32 else { throw BarnardAdoptionProtocolError.invalidField }
     let signature = BarnardSigning.signRecoverable(
-      privateKey: Secp256k1.UInt256(data: authorityPrivateKey),
+      privateKey: try BarnardAdoptionWire.authorityScalar(authorityPrivateKey),
       messageHash32: BarnardAdoptionWire.messageHash(
         domainTag: BarnardAdoptionWire.censusDomainTag,
         body: unsignedBody.canonicalBytes()

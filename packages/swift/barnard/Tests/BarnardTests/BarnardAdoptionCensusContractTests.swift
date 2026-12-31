@@ -11,6 +11,24 @@ import XCTest
 /// exercise byte canonicalization, registry gating, cross-event majority,
 /// bounded relay conflict handling, and the implementable GATT self-check.
 final class BarnardAdoptionCensusContractTests: XCTestCase {
+  func testSigningRejectsInvalidAuthorityScalars() throws {
+    let vectors = try AdoptionCensusVectors.load()
+    let credential = try BarnardAdoptionCredential.UnsignedBody.decode(
+      try vectors.bytes("credential_unsigned_body")
+    )
+    let census = try BarnardSignedWindowCensus.UnsignedBody.decode(
+      try vectors.bytes("census_unsigned_body")
+    )
+    for key in [Data(repeating: 0, count: 32), Secp256k1.N.data, Data(repeating: 0xff, count: 32)] {
+      XCTAssertThrowsError(try BarnardAdoptionCredential.encodeSigned(
+        unsignedBody: credential, authorityPrivateKey: key
+      )) { XCTAssertEqual($0 as? BarnardAdoptionProtocolError, .invalidField) }
+      XCTAssertThrowsError(try BarnardSignedWindowCensus.encodeSigned(
+        unsignedBody: census, authorityPrivateKey: key
+      )) { XCTAssertEqual($0 as? BarnardAdoptionProtocolError, .invalidField) }
+    }
+  }
+
   func testCanonicalUnsignedCredentialAndCensusUseStableCredentialID() throws {
     let vectors = try AdoptionCensusVectors.load()
     let unsignedCredential = try vectors.bytes("credential_unsigned_body")
