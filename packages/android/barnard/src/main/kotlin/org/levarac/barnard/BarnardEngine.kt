@@ -244,6 +244,7 @@ public class BarnardEngine(private val appContext: Context) {
     private val lastConnectAttemptAtMs: MutableMap<String, Long> = mutableMapOf()
     private val resolutionBackoffUntilMs: MutableMap<String, Long> = mutableMapOf()
     private val boundaryRetryOverrides = mutableSetOf<String>()
+    private val usedBoundaryRetryOverrides = mutableSetOf<String>()
     private val retryToken = Any()
     private val pendingBoundaryRetryDevices: MutableMap<String, BluetoothDevice> = mutableMapOf()
     private val boundaryRetryBudget = BarnardV2Policy.BoundaryRetryBudget()
@@ -1032,6 +1033,7 @@ public class BarnardEngine(private val appContext: Context) {
         lastConnectAttemptAtMs.clear()
         resolutionBackoffUntilMs.clear()
         boundaryRetryOverrides.clear()
+        usedBoundaryRetryOverrides.clear()
         pendingBoundaryRetryDevices.clear()
         boundaryRetryBudget.clearAll()
         synchronized(eventInfoStateLock) {
@@ -1715,7 +1717,7 @@ public class BarnardEngine(private val appContext: Context) {
         synchronized(gattCallback) {
             val address = device.address ?: return
             val nowMs = System.currentTimeMillis()
-            if (!eventInfoOnly && !boundaryRetryOverrides.remove(address) && isResolutionBackedOff(address, nowMs)) {
+            if (!eventInfoOnly && isResolutionBackedOff(address, nowMs) && !boundaryRetryOverrides.remove(address)) {
                 emitResolutionBackoff(address, nowMs)
                 return
             }
@@ -1824,10 +1826,16 @@ public class BarnardEngine(private val appContext: Context) {
         connectWatchdog = null
     }
 
+    private fun clearResolutionBackoff(address: String) {
+        resolutionBackoffUntilMs.remove(address)
+        boundaryRetryOverrides.remove(address)
+        usedBoundaryRetryOverrides.remove(address)
+    }
+
     private fun isResolutionBackedOff(address: String, nowMs: Long): Boolean {
         val until = resolutionBackoffUntilMs[address] ?: return false
         if (nowMs < until) return true
-        resolutionBackoffUntilMs.remove(address)
+        clearResolutionBackoff(address)
         return false
     }
 
@@ -1855,7 +1863,9 @@ public class BarnardEngine(private val appContext: Context) {
         val backoffMs = if (recoverable) resolutionFailureBackoffMs else resolutionRejectedBackoffMs
         // A disconnect error after a refused RPID must not shorten its backoff.
         val now = System.currentTimeMillis()
-        val deadline = (now + backoffMs).coerceAtLeast(resolutionBackoffUntilMs[address] ?: 0L)
+        val previousDeadline = resolutionBackoffUntilMs[address] ?: 0L
+        if (now >= previousDeadline) usedBoundaryRetryOverrides.remove(address)
+        val deadline = (now + backoffMs).coerceAtLeast(previousDeadline)
         resolutionBackoffUntilMs[address] = deadline
         boundaryRetryOverrides.remove(address)
         emitDebug(
@@ -2309,8 +2319,11 @@ public class BarnardEngine(private val appContext: Context) {
                         values.eventInfoAttempt = false
                         eventInfoRetryBudget.releaseUnreadAttempt(address)
                     }
-                    // Let the boundary retry through once without shortening an earlier refusal.
-                    if (address in resolutionBackoffUntilMs && BarnardV2Policy.isSupportedRpid(rpidData)) {
+                    // Only the first supported crossing can bypass this backoff.
+                    if (BarnardV2Policy.isSupportedRpid(rpidData) &&
+                        isResolutionBackedOff(address, System.currentTimeMillis()) &&
+                        usedBoundaryRetryOverrides.add(address)
+                    ) {
                         boundaryRetryOverrides.add(address)
                     }
                     emitDebug("warn", "gatt_rpid_read_crossed_enin_boundary", mapOf(
@@ -2332,7 +2345,7 @@ public class BarnardEngine(private val appContext: Context) {
                         lastDiscoveryNameById[address]
                     )
                     values.resolved = true
-                    resolutionBackoffUntilMs.remove(address)
+                    clearResolutionBackoff(address)
                 } else if (rpidData.size != 17) {
                     markGattResolutionFailed(address, "payload_invalid_length", recoverable = false)
                     emitDebug("warn", "payload_invalid_length", mapOf("length" to rpidData.size))

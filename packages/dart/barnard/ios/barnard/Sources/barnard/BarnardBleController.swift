@@ -85,6 +85,7 @@ final class BarnardBleController: NSObject {
   private var lastConnectAttemptAt: [UUID: Date] = [:]
   private var resolutionBackoffUntil: [UUID: Date] = [:]
   private var boundaryRetryOverrides: Set<UUID> = []
+  private var usedBoundaryRetryOverrides: Set<UUID> = []
   private var discoveryGeneration: UInt64 = 0
   private var pendingBoundaryRetryPeripherals: [UUID: CBPeripheral] = [:]
   private var activePeripheral: CBPeripheral?
@@ -581,6 +582,7 @@ final class BarnardBleController: NSObject {
     lastConnectAttemptAt.removeAll()
     resolutionBackoffUntil.removeAll()
     boundaryRetryOverrides.removeAll()
+    usedBoundaryRetryOverrides.removeAll()
     pendingBoundaryRetryPeripherals.removeAll()
     peripheralCharacteristics.removeAll()
     peripheralReadValues.removeAll()
@@ -699,7 +701,7 @@ final class BarnardBleController: NSObject {
     peripheralsById[id] = peripheral
 
     let now = Date()
-    if boundaryRetryOverrides.remove(id) == nil && isResolutionBackedOff(id, now: now) {
+    if isResolutionBackedOff(id, now: now) && boundaryRetryOverrides.remove(id) == nil {
       emitResolutionBackoff(id, now: now)
       return
     }
@@ -806,10 +808,16 @@ final class BarnardBleController: NSObject {
     connectCooldown = nil
   }
 
+  private func clearResolutionBackoff(_ id: UUID) {
+    resolutionBackoffUntil.removeValue(forKey: id)
+    boundaryRetryOverrides.remove(id)
+    usedBoundaryRetryOverrides.remove(id)
+  }
+
   private func isResolutionBackedOff(_ id: UUID, now: Date) -> Bool {
     guard let until = resolutionBackoffUntil[id] else { return false }
     if now < until { return true }
-    resolutionBackoffUntil.removeValue(forKey: id)
+    clearResolutionBackoff(id)
     return false
   }
 
@@ -830,7 +838,9 @@ final class BarnardBleController: NSObject {
     guard peripheralReadValues[id]?.resolved != true else { return }
     let backoffSeconds = recoverable ? resolutionFailureBackoffSeconds : resolutionRejectedBackoffSeconds
     let now = Date()
-    let deadline = max(now.addingTimeInterval(backoffSeconds), resolutionBackoffUntil[id] ?? now)
+    let previousDeadline = resolutionBackoffUntil[id] ?? now
+    if now >= previousDeadline { usedBoundaryRetryOverrides.remove(id) }
+    let deadline = max(now.addingTimeInterval(backoffSeconds), previousDeadline)
     resolutionBackoffUntil[id] = deadline
     boundaryRetryOverrides.remove(id)
     var data: [String: Any] = [
@@ -928,8 +938,10 @@ final class BarnardBleController: NSObject {
         beaconChain: beaconChain
       ) else {
         peripheralReadValues[id]?.remainingServices = []
-        // Let the boundary retry through once without shortening an earlier refusal.
-        if resolutionBackoffUntil[id] != nil && BarnardV2Policy.isSupportedRpid(rpidData) {
+        // Only the first supported crossing can bypass this backoff.
+        if BarnardV2Policy.isSupportedRpid(rpidData),
+           isResolutionBackedOff(id, now: Date()),
+           usedBoundaryRetryOverrides.insert(id).inserted {
           boundaryRetryOverrides.insert(id)
         }
         emitDebug(level: "warn", name: "gatt_rpid_read_crossed_enin_boundary", data: [
@@ -956,7 +968,7 @@ final class BarnardBleController: NSObject {
           debugLocalName: lastDiscoveryNameById[id]
         )
         peripheralReadValues[id]?.resolved = true
-        resolutionBackoffUntil.removeValue(forKey: id)
+        clearResolutionBackoff(id)
       } else if rpidData.count != 17 {
         markGattResolutionFailed(id, reason: "payload_invalid_length", recoverable: false)
         emitDebug(level: "warn", name: "payload_invalid_length", data: ["length": rpidData.count])
