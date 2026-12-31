@@ -1230,8 +1230,7 @@ public final class BarnardEngine: NSObject {
     guard manager.state == .poweredOn else {
       if manager.state == .unknown || manager.state == .resetting {
         waitForAdvertisePower(manager.state)
-      } else {
-        shouldStartAdvertiseWhenReady = false
+      } else if !shouldStartAdvertiseWhenReady {
         emitConstraint(code: "bluetooth_not_ready", message: "PeripheralManager state=\(manager.state.rawValue)")
       }
       return

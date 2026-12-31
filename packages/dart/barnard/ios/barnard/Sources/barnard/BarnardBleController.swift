@@ -602,8 +602,7 @@ final class BarnardBleController: NSObject {
         emitDebug(level: "info", name: "advertise_waiting_for_powered_on", data: [
           "state": manager.state.rawValue,
         ])
-      } else {
-        shouldStartAdvertiseWhenReady = false
+      } else if !shouldStartAdvertiseWhenReady {
         emitConstraint(code: "bluetooth_not_ready", message: "PeripheralManager state=\(manager.state.rawValue)")
       }
       return
