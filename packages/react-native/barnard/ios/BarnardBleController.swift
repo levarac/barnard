@@ -217,9 +217,9 @@ final class BarnardBleController: NSObject {
     resolvePendingPermissionCompletionsIfPossible()
   }
 
-  private func resolvePendingPermissionCompletionsIfPossible() {
+  private func resolvePendingPermissionCompletionsIfPossible(disposing: Bool = false) {
     guard !pendingPermissionCompletions.isEmpty else { return }
-    guard bluetoothPermissionStatus() != "notDetermined" else { return }
+    guard disposing || bluetoothPermissionStatus() != "notDetermined" else { return }
 
     let payload = getPermissionStatus()
     let completions = pendingPermissionCompletions
@@ -237,6 +237,7 @@ final class BarnardBleController: NSObject {
   }
 
   func dispose() {
+    resolvePendingPermissionCompletionsIfPossible(disposing: true)
     stopScan()
     stopAdvertise()
     onEvent = nil
