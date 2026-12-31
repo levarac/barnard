@@ -589,36 +589,36 @@ final class BarnardBleController: NSObject {
   private func pumpConnectQueue() {
     if maxConcurrentConnections <= 0 { return }
     if activePeripheral != nil { return }
-    guard let nextId = connectQueue.first else { return }
-
-    let now = Date()
-    if let last = lastConnectAttemptAt[nextId] {
-      let remaining = cooldownPerPeerSeconds - now.timeIntervalSince(last)
-      if remaining > 0 {
-        connectQueue.removeFirst()
-        connectQueue.append(nextId)
-        scheduleConnectQueuePump(after: remaining)
-        return
-      }
-    }
-
-    guard let p = peripheralsById[nextId] else {
-      connectQueue.removeFirst()
-      return
-    }
     guard let manager = centralManager else { return }
 
-    connectQueue.removeFirst()
-    activePeripheral = p
-    lastConnectAttemptAt[nextId] = now
+    let now = Date()
+    var shortestWait: TimeInterval?
+    for _ in 0..<connectQueue.count {
+      let nextId = connectQueue.removeFirst()
+      if let last = lastConnectAttemptAt[nextId] {
+        let remaining = cooldownPerPeerSeconds - now.timeIntervalSince(last)
+        if remaining > 0 {
+          connectQueue.append(nextId)
+          shortestWait = min(shortestWait ?? remaining, remaining)
+          continue
+        }
+      }
 
-    peripheralReadValues[nextId] = PeripheralGattValues()
-    b004ReadRetries[nextId] = 0
+      guard let p = peripheralsById[nextId] else { continue }
+      activePeripheral = p
+      lastConnectAttemptAt[nextId] = now
+      peripheralReadValues[nextId] = PeripheralGattValues()
+      b004ReadRetries[nextId] = 0
 
-    p.delegate = self
-    manager.connect(p, options: nil)
-    emitDebug(level: "trace", name: "connect_attempt", data: ["id": nextId.uuidString])
-    armConnectWatchdog(for: nextId)
+      p.delegate = self
+      manager.connect(p, options: nil)
+      emitDebug(level: "trace", name: "connect_attempt", data: ["id": nextId.uuidString])
+      armConnectWatchdog(for: nextId)
+      return
+    }
+    if let wait = shortestWait {
+      scheduleConnectQueuePump(after: wait)
+    }
   }
 
   private func armConnectWatchdog(for id: UUID) {
@@ -1143,8 +1143,13 @@ extension BarnardBleController: CBCentralManagerDelegate {
     }
     cancelConnectWatchdog()
     let id = peripheral.identifier
+    // finishConnection removes the read state before an intentional disconnect.
+    if peripheralReadValues[id] != nil {
+      markGattResolutionFailed(id, reason: "disconnected", recoverable: true)
+    }
     peripheralCharacteristics.removeValue(forKey: id)
     peripheralReadValues.removeValue(forKey: id)
+    b004ReadRetries.removeValue(forKey: id)
     activePeripheral = nil
     schedulePendingBoundaryRetry(id)
     pumpConnectQueue()
