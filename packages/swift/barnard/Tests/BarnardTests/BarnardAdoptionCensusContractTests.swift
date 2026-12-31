@@ -869,6 +869,33 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
     }
   }
 
+  func testDecisionCountsIdenticalBytesOnceAndRejectsEquivocation() throws {
+    let vectors = try AdoptionCensusVectors.load()
+    let policy = try domainPolicy(vectors)
+    let now = try vectors.uint64("decision_now")
+    func bound(_ key: String) throws -> BarnardVerifiedCensusCandidate {
+      try candidate(
+        vectors, qualified: vectors.uint16(key), eligible: vectors.uint16("eligible_voter_count"),
+        observedAt: vectors.uint64("decision_observed_at"), credentialAuthorityKey: 1
+      )
+    }
+    let other = try bound("equivocation_qualified")
+    for key in ["qualified_voter_count", "equivocation_second_winner"] {
+      let winner = try bound(key)
+      XCTAssertEqual(
+        BarnardAdoptionDecision.evaluate(candidates: [winner, winner], domainPolicy: policy, nowUnixSeconds: now),
+        .autoAdopt(credentialId: winner.credentialId)
+      )
+      for pair in [[winner, other], [other, winner]] {
+        let decision = BarnardAdoptionDecision.evaluate(candidates: pair, domainPolicy: policy, nowUnixSeconds: now)
+        guard case .requiresChooser(let reason) = decision else {
+          return XCTFail("Conflicting bytes must require a chooser")
+        }
+        XCTAssertEqual(String(describing: reason), "censusEquivocation")
+      }
+    }
+  }
+
   private func domainPolicy(
     _ vectors: AdoptionCensusVectors,
     authorityPublicKey: Data? = nil
