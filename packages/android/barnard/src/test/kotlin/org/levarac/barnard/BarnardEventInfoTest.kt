@@ -21,6 +21,19 @@ class BarnardEventInfoTest {
     }
 
     @Test
+    fun connectionFailureConsumesAnAttemptBeforeAnyRead() {
+        val budget = BarnardEventInfoRetryBudget()
+        assertEquals(true, budget.beginAttempt("peer", 0L))
+        assertEquals(false, budget.canStart("peer", 1L))
+        budget.endConnection("peer", 2_000L)
+        assertEquals(false, budget.canStart("peer", 31_999L))
+        assertEquals(true, budget.beginAttempt("peer", 32_000L))
+        budget.endConnection("peer", 34_000L)
+        assertEquals(false, budget.canConnect("peer", 65_000L))
+        assertEquals(true, budget.canConnect("peer", 300_000L))
+    }
+
+    @Test
     fun failedSuccessfulB005ResponseDiscardsItsSnapshot() {
         assertEquals(true, shouldDiscardEventInfoSnapshotAfterResponse(BluetoothGatt.GATT_SUCCESS, responseSent = false))
         assertEquals(false, shouldDiscardEventInfoSnapshotAfterResponse(BluetoothGatt.GATT_SUCCESS, responseSent = true))

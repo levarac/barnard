@@ -109,6 +109,19 @@ final class BarnardEventInfoTests: XCTestCase {
     XCTAssertTrue(budget.canStart(peer, now: 300))
   }
 
+  func testConnectionFailureConsumesAnAttemptBeforeAnyRead() {
+    let peer = UUID()
+    let budget = BarnardEventInfoRetryBudget()
+    XCTAssertTrue(budget.beginAttempt(peer, now: 0))
+    XCTAssertFalse(budget.canStart(peer, now: 1))
+    budget.endConnection(peer, now: 2)
+    XCTAssertFalse(budget.canStart(peer, now: 31))
+    XCTAssertTrue(budget.beginAttempt(peer, now: 32))
+    budget.endConnection(peer, now: 34)
+    XCTAssertFalse(budget.canConnect(peer, now: 65))
+    XCTAssertTrue(budget.canConnect(peer, now: 300))
+  }
+
   func testRetryBudgetAllowsOnlyTwoTransportAttemptsWithThirtySecondBackoff() {
     let retries = BarnardEventInfoRetryBudget()
     let peer = UUID()

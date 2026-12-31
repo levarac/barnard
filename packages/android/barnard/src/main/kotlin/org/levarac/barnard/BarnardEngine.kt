@@ -267,6 +267,8 @@ public class BarnardEngine(private val appContext: Context) {
         var rpidReadCompletedAtMs: Long? = null,
         var waitingForDisplayId: Boolean = false,
         var waitingForEventInfo: Boolean = false,
+        var connected: Boolean = false,
+        var eventInfoAttempt: Boolean = true,
         var detectedDisplayId: ByteArray? = null
     )
 
@@ -1645,8 +1647,12 @@ public class BarnardEngine(private val appContext: Context) {
             emitConstraint("permission_denied", "Missing BLUETOOTH_CONNECT permission", requiredAction = "grant_permission")
             return
         }
+        if (!eventInfoRetryBudget.canConnect(key, nowMs)) {
+            pumpConnectQueue()
+            return
+        }
         lastConnectAttemptAtMs[key] = nowMs
-        peripheralReadValues[key] = GattReadValues()
+        peripheralReadValues[key] = GattReadValues(eventInfoAttempt = eventInfoRetryBudget.beginAttempt(key, nowMs))
 
         val startedAt = android.os.SystemClock.uptimeMillis()
         val gatt =
@@ -1658,7 +1664,12 @@ public class BarnardEngine(private val appContext: Context) {
             }
         activeGatt = gatt
         emitDebug("trace", "connect_attempt", mapOf("address" to device.address))
-        if (gatt != null) armConnectWatchdog(gatt, key, startedAt)
+        if (gatt != null) {
+            armConnectWatchdog(gatt, key, startedAt)
+        } else {
+            endGattAttempt(key)
+            pumpConnectQueue()
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -1722,10 +1733,15 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - GATT Exchange Logic (Central, v2 flow)
 
+    private fun endGattAttempt(address: String) {
+        val values = peripheralReadValues.remove(address) ?: return
+        eventInfoRetryBudget.endConnection(address, System.currentTimeMillis(), values.connected)
+    }
+
     @SuppressLint("MissingPermission")
     private fun finishConnection(gatt: BluetoothGatt) {
         val address = gatt.device?.address ?: ""
-        peripheralReadValues.remove(address)
+        endGattAttempt(address)
         lastDiscoveryNameById.remove(address)
         gatt.disconnect()
     }
@@ -1764,7 +1780,7 @@ public class BarnardEngine(private val appContext: Context) {
         if (activeGatt !== gatt) return
         cancelConnectWatchdog()
         val address = gatt.device.address
-        peripheralReadValues.remove(address)
+        endGattAttempt(address)
         lastDiscoveryNameById.remove(address)
         gatt.close()
         activeGatt = null
@@ -1817,6 +1833,7 @@ public class BarnardEngine(private val appContext: Context) {
                 return
             }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                peripheralReadValues[gatt.device.address]?.connected = true
                 emitDebug("trace", "connected", mapOf("address" to gatt.device.address))
                 if (!gatt.discoverServices()) {
                     markGattResolutionFailed(gatt.device.address, "service_discovery_failed", recoverable = true)
@@ -1885,14 +1902,14 @@ public class BarnardEngine(private val appContext: Context) {
         @SuppressLint("MissingPermission")
         private fun readEventInfoAfterResolution(gatt: BluetoothGatt, svc: BluetoothGattService) {
             val address = gatt.device?.address ?: ""
+            if (peripheralReadValues[address]?.eventInfoAttempt != true) {
+                finishConnection(gatt)
+                return
+            }
             val eventInfoCh = svc.getCharacteristic(eventInfoCharUuid)
             if (eventInfoCh == null || !hasConnectPermission()) {
                 eventInfoRetryBudget.recordSemanticUnavailable(address)
                 emitDebug("info", "gatt_event_info_unavailable", mapOf("address" to address, "reason" to "missing"))
-                finishConnection(gatt)
-                return
-            }
-            if (!eventInfoRetryBudget.canStart(address, System.currentTimeMillis())) {
                 finishConnection(gatt)
                 return
             }
