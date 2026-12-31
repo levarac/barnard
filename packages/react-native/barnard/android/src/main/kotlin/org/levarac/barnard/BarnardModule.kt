@@ -132,12 +132,12 @@ class BarnardModule(reactContext: ReactApplicationContext) :
             }
 
             pendingPermissionPromise = promise
-            ctrl.markPermissionsRequested(requestable)
             permissionActivity.requestPermissions(
                 requestable.toTypedArray(),
                 permissionRequestCode,
                 this
             )
+            ctrl.markPermissionsRequested(requestable)
         } catch (e: Exception) {
             pendingPermissionPromise = null
             promise.reject("E_REQUEST_PERMISSIONS", e.message, e)
