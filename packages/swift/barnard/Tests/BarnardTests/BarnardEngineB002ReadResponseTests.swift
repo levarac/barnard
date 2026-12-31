@@ -169,6 +169,54 @@ final class BarnardEngineGattTests: XCTestCase {
     XCTAssertNil(engine.nextGattService(peer))
   }
 
+  func testFailedReadThenMissingEventInfoRetriesOnce() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = beginServices(engine, count: 2)
+    XCTAssertTrue(engine.beginEventInfoRead(peer, available: true))
+    // The read ended without a value.
+    XCTAssertNotNil(engine.nextGattService(peer))
+    XCTAssertFalse(engine.beginEventInfoRead(peer, available: false))
+    let now = Date()
+    engine.endGattAttempt(peer, now: now)
+    let budget = engine.eventInfoRetryBudget
+    XCTAssertFalse(budget.retryDue(peer, now: now.timeIntervalSince1970 + 29))
+    XCTAssertTrue(budget.retryDue(peer, now: now.timeIntervalSince1970 + 30))
+  }
+
+  func testTwoMissingEventInfoValuesAreFinal() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = beginServices(engine, count: 2)
+    XCTAssertFalse(engine.beginEventInfoRead(peer, available: false))
+    XCTAssertNotNil(engine.nextGattService(peer))
+    XCTAssertFalse(engine.beginEventInfoRead(peer, available: false))
+    engine.endGattAttempt(peer)
+    XCTAssertFalse(engine.eventInfoRetryBudget.canStart(peer, now: Date().timeIntervalSince1970 + 31))
+  }
+
+  func testMissingB004AfterFailedReadSchedulesOneRetry() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = beginServices(engine, count: 2)
+    XCTAssertTrue(engine.beginEventInfoRead(peer, available: true))
+    XCTAssertNotNil(engine.nextGattService(peer))
+    var retries = 0
+    engine.onDebugEvent = { if $0.name == "gatt_event_info_unavailable" { retries += 1 } }
+    engine.endGattAttempt(peer)
+    XCTAssertEqual(retries, 1)
+    XCTAssertTrue(engine.eventInfoRetryBudget.retryDue(peer, now: Date().timeIntervalSince1970 + 31))
+  }
+
+  func testEventInfoOutcomeAcrossServices() {
+    typealias Outcome = BarnardEngine.EventInfoOutcome
+    for result in [Outcome.success, .retryable, .unavailable] {
+      XCTAssertEqual(result.combined(with: nil), result)
+      XCTAssertEqual(result.combined(with: .success), .success)
+      XCTAssertEqual(Outcome.success.combined(with: result), .success)
+    }
+    XCTAssertEqual(Outcome.unavailable.combined(with: .retryable), .retryable)
+    XCTAssertEqual(Outcome.retryable.combined(with: .unavailable), .retryable)
+    XCTAssertEqual(Outcome.unavailable.combined(with: .unavailable), .unavailable)
+  }
+
   func testEmptyEventInfoDoesNotHideSecondService() throws {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     let peer = UUID()

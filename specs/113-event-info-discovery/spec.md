@@ -499,10 +499,13 @@ new stable identifier to compensate for the absence of the code.
   read; every failed connection or read consumes one attempt. A recoverable
   connection or transport failure MAY use the second attempt only after a
   30-second backoff. A missing B005, `Read Not Permitted`, unsupported
-  format version, or structurally invalid payload is a semantic result and
-  MUST NOT be retried automatically within that session. Backoff MUST NOT
-  increase beyond 30 seconds for B005, and no third connection or read attempt
-  is permitted.
+  format version, or structurally invalid payload is a semantic result.
+  Multiple services on one connection share a single B005 attempt. A successful
+  read takes precedence. Otherwise, if any of those services had a recoverable failure
+  (including a missing B004), schedule the remaining retry once. If all
+  results were semantic, the Central MUST NOT retry within that session.
+  Backoff MUST NOT increase beyond 30 seconds for B005, and no third
+  connection or read attempt is permitted.
 - If a disconnect or timeout interrupts B003 after B002 succeeds, schedule
   the remaining B005 retry after the same 30-second backoff. If B002 crossed
   an ENIN boundary, release the unread B005 attempt for the fresh exchange

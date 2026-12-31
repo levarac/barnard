@@ -344,6 +344,54 @@ internal class BarnardGattExchangeTest {
     }
 
     @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun failedReadThenUnreadableEventInfoRetriesOnce() {
+        val reads = beginServices(2, "eventCodeHashCharUuid", "eventInfoCharUuid")
+        field("isScanning").setBoolean(controller, true)
+        respond(reads.last(), byteArrayOf(1))
+        respond(reads.last(), byteArrayOf(), BluetoothGatt.GATT_FAILURE)
+        respond(reads.last(), byteArrayOf(1))
+        respond(reads.last(), byteArrayOf(), BluetoothGatt.GATT_READ_NOT_PERMITTED)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        checkEventInfoRetryAfterDisplayId()
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun twoMissingEventInfoValuesAreFinal() {
+        val reads = beginServices(2, "eventCodeHashCharUuid")
+        respond(reads.last(), byteArrayOf(1))
+        respond(reads.last(), byteArrayOf(1))
+        val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
+        assertTrue(!budget.canStart(device.address, System.currentTimeMillis() + 31_000))
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun missingB004SchedulesOneRetryAcrossServices() {
+        val reads = beginServices(2)
+        assertTrue(reads.isEmpty())
+        field("isScanning").setBoolean(controller, true)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        checkEventInfoRetryAfterDisplayId()
+    }
+
+    @Test
+    fun eventInfoOutcomeAcrossServices() {
+        val success = BarnardEngine.EventInfoOutcome.SUCCESS
+        val retryable = BarnardEngine.EventInfoOutcome.RETRYABLE
+        val unavailable = BarnardEngine.EventInfoOutcome.UNAVAILABLE
+        for (result in listOf(success, retryable, unavailable)) {
+            assertEquals(result, result.combinedWith(null))
+            assertEquals(success, result.combinedWith(success))
+            assertEquals(success, success.combinedWith(result))
+        }
+        assertEquals(retryable, unavailable.combinedWith(retryable))
+        assertEquals(retryable, retryable.combinedWith(unavailable))
+        assertEquals(unavailable, unavailable.combinedWith(unavailable))
+    }
+
+    @Test
     @Suppress("UNCHECKED_CAST")
     @Config(shadows = [PendingGattRead::class])
     fun failedEventInfoDoesNotHideSecondService() {
