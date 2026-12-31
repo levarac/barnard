@@ -193,7 +193,7 @@ def validate(common: dict, v1: bytes, v2: bytes) -> None:
         assert len(container) <= 512 and container[0] == 3 and container[1] == hop
         assert int.from_bytes(container[2:4], "big") == len(envelope)
         digest = hashlib.sha256(b"barnard-b005-event-info:v1" + envelope[:-65]).digest()
-        assert recover_public_key(digest, envelope[-65:]).hex() == expected_key
+        assert recover_public_key(digest, envelope[-65:]).hex() == expected_key, "unexpected envelope signer"
         valid_from = int.from_bytes(envelope[110:114], "big")
         valid_through = int.from_bytes(envelope[114:118], "big")
         relay_expires = int.from_bytes(envelope[118:122], "big")
