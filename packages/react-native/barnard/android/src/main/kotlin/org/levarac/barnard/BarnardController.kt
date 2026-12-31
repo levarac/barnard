@@ -128,6 +128,7 @@ internal class BarnardController(
     private val connectQueue: ArrayDeque<BluetoothDevice> = ArrayDeque()
     private val lastConnectAttemptAtMs: MutableMap<String, Long> = mutableMapOf()
     private val resolutionBackoffUntilMs: MutableMap<String, Long> = mutableMapOf()
+    private val boundaryRetryOverrides = mutableSetOf<String>()
     private val retryToken = Any()
     private val pendingBoundaryRetryDevices: MutableMap<String, BluetoothDevice> = mutableMapOf()
     private val boundaryRetryBudget = BarnardV2Policy.BoundaryRetryBudget()
@@ -441,6 +442,7 @@ internal class BarnardController(
         lastDiscoveryNameById.clear()
         lastConnectAttemptAtMs.clear()
         resolutionBackoffUntilMs.clear()
+        boundaryRetryOverrides.clear()
         pendingBoundaryRetryDevices.clear()
         boundaryRetryBudget.clearAll()
         peripheralReadValues.clear()
@@ -1059,7 +1061,7 @@ internal class BarnardController(
         synchronized(gattCallback) {
             val address = device.address ?: return
             val nowMs = System.currentTimeMillis()
-            if (isResolutionBackedOff(address, nowMs)) {
+            if (!boundaryRetryOverrides.remove(address) && isResolutionBackedOff(address, nowMs)) {
                 emitResolutionBackoff(address, nowMs)
                 return
             }
@@ -1192,6 +1194,7 @@ internal class BarnardController(
         val now = System.currentTimeMillis()
         val deadline = (now + backoffMs).coerceAtLeast(resolutionBackoffUntilMs[address] ?: 0L)
         resolutionBackoffUntilMs[address] = deadline
+        boundaryRetryOverrides.remove(address)
         emitDebug(
             if (recoverable) "warn" else "info",
             "gatt_resolution_failed",
@@ -1545,6 +1548,10 @@ internal class BarnardController(
                     beaconChain = beaconChain,
                 )
                 if (stablePeerEnin == null) {
+                    // Let the boundary retry through once without shortening an earlier refusal.
+                    if (address in resolutionBackoffUntilMs && BarnardV2Policy.isSupportedRpid(rpidData)) {
+                        boundaryRetryOverrides.add(address)
+                    }
                     emitDebug("warn", "gatt_rpid_read_crossed_enin_boundary", mapOf(
                         "address" to address,
                         "startedAtMs" to values.rpidReadStartedAtMs,

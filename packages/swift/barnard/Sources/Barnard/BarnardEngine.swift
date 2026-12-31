@@ -397,6 +397,7 @@ public final class BarnardEngine: NSObject {
   private var peripheralsById: [UUID: CBPeripheral] = [:]
   private var lastConnectAttemptAt: [UUID: Date] = [:]
   private var resolutionBackoffUntil: [UUID: Date] = [:]
+  private var boundaryRetryOverrides: Set<UUID> = []
   private var discoveryGeneration: UInt64 = 0
   private var pendingBoundaryRetryPeripherals: [UUID: CBPeripheral] = [:]
   private var activePeripheral: CBPeripheral?
@@ -1215,6 +1216,7 @@ public final class BarnardEngine: NSObject {
     peripheralsById.removeAll()
     lastConnectAttemptAt.removeAll()
     resolutionBackoffUntil.removeAll()
+    boundaryRetryOverrides.removeAll()
     pendingBoundaryRetryPeripherals.removeAll()
     peripheralCharacteristics.removeAll()
     peripheralReadValues.removeAll()
@@ -1347,7 +1349,7 @@ public final class BarnardEngine: NSObject {
   }
 
   func canEnqueue(_ id: UUID, eventInfoOnly: Bool, now: Date) -> Bool {
-    if !eventInfoOnly && isResolutionBackedOff(id, now: now) {
+    if !eventInfoOnly && boundaryRetryOverrides.remove(id) == nil && isResolutionBackedOff(id, now: now) {
       emitResolutionBackoff(id, now: now)
       return false
     }
@@ -1513,6 +1515,7 @@ public final class BarnardEngine: NSObject {
     let now = Date()
     let deadline = max(now.addingTimeInterval(backoffSeconds), resolutionBackoffUntil[id] ?? now)
     resolutionBackoffUntil[id] = deadline
+    boundaryRetryOverrides.remove(id)
     var data: [String: Any] = [
       "id": id.uuidString,
       "reason": reason,
@@ -1640,6 +1643,10 @@ public final class BarnardEngine: NSObject {
           eventInfoRetryBudget.releaseUnreadAttempt(id)
         }
         peripheralReadValues[id]?.remainingServices = []
+        // Let the boundary retry through once without shortening an earlier refusal.
+        if resolutionBackoffUntil[id] != nil && BarnardV2Policy.isSupportedRpid(rpidData) {
+          boundaryRetryOverrides.insert(id)
+        }
         emitDebug(level: "warn", name: "gatt_rpid_read_crossed_enin_boundary", data: [
           "id": id.uuidString,
           "startedAt": (values.rpidReadStartedAt ?? completedAt).timeIntervalSince1970,
