@@ -47,4 +47,15 @@ void main() {
       await mock.dispose();
     }
   });
+
+  test("mock capacity must be positive even without assertions", () {
+    for (final capacity in [0, -1]) {
+      expect(
+        () => MockBarnard(
+          overrides: MockBarnardOverrides(bufferMaxSamples: capacity),
+        ),
+        throwsRangeError,
+      );
+    }
+  });
 }

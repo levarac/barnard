@@ -1,5 +1,7 @@
 class RingBuffer<T> {
-  RingBuffer(this.capacity) : assert(capacity > 0);
+  RingBuffer(this.capacity) {
+    if (capacity <= 0) throw RangeError.range(capacity, 1, null, "capacity");
+  }
 
   final int capacity;
   final List<T?> _buffer = <T?>[];
