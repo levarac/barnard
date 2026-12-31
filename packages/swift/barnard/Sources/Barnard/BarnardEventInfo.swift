@@ -262,6 +262,13 @@ public final class BarnardEventInfoRetryBudget {
       return true
     }
   }
+  func retryDue(_ peer: UUID, now: TimeInterval) -> Bool {
+    synchronized {
+      prune(now: now)
+      return retryAfter[peer] != nil && eligible(peer, now: now)
+    }
+  }
+
   func canConnect(_ peer: UUID, now: TimeInterval) -> Bool {
     synchronized {
       prune(now: now)

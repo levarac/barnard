@@ -389,7 +389,7 @@ public final class BarnardEngine: NSObject {
 
   // MARK: - Connection Queue
 
-  private var connectQueue: [UUID] = []
+  private var connectQueue: [(id: UUID, eventInfoOnly: Bool)] = []
   private var peripheralsById: [UUID: CBPeripheral] = [:]
   private var lastConnectAttemptAt: [UUID: Date] = [:]
   private var resolutionBackoffUntil: [UUID: Date] = [:]
@@ -427,6 +427,7 @@ public final class BarnardEngine: NSObject {
     var waitingForDisplayId = false
     var connected = false
     var eventInfoAttempt = false
+    var eventInfoOnly = false
   }
 
   // MARK: - Known Peers (for high-rate RSSI updates)
@@ -1285,38 +1286,39 @@ public final class BarnardEngine: NSObject {
 
   // MARK: - Connection Queue
 
-  private func enqueueConnect(_ peripheral: CBPeripheral) {
+  private func enqueueConnect(_ peripheral: CBPeripheral, eventInfoOnly: Bool = false) {
     let id = peripheral.identifier
     peripheralsById[id] = peripheral
 
     let now = Date()
-    if isResolutionBackedOff(id, now: now) {
+    if !eventInfoOnly && isResolutionBackedOff(id, now: now) {
       emitResolutionBackoff(id, now: now)
       return
     }
 
-    if connectQueue.contains(id) || (activePeripheral?.identifier == id) { return }
+    if connectQueue.contains(where: { $0.id == id }) || (activePeripheral?.identifier == id) { return }
 
     if connectQueue.count >= maxConnectQueue {
       emitDebug(level: "warn", name: "connect_queue_full", data: ["max": maxConnectQueue])
       return
     }
 
-    connectQueue.append(id)
+    connectQueue.append((id, eventInfoOnly))
     pumpConnectQueue()
   }
 
   private func pumpConnectQueue() {
     if maxConcurrentConnections <= 0 { return }
     if activePeripheral != nil { return }
-    guard let nextId = connectQueue.first else { return }
+    guard let next = connectQueue.first else { return }
+    let nextId = next.id
 
     let now = Date()
     if let last = lastConnectAttemptAt[nextId] {
       let remaining = cooldownPerPeerSeconds - now.timeIntervalSince(last)
       if remaining > 0 {
         connectQueue.removeFirst()
-        connectQueue.append(nextId)
+        connectQueue.append(next)
         scheduleConnectQueuePump(after: remaining)
         return
       }
@@ -1329,7 +1331,8 @@ public final class BarnardEngine: NSObject {
     guard let manager = centralManager else { return }
 
     connectQueue.removeFirst()
-    guard eventInfoRetryBudget.canConnect(nextId, now: now.timeIntervalSince1970) else {
+    guard eventInfoRetryBudget.canConnect(nextId, now: now.timeIntervalSince1970),
+          !next.eventInfoOnly || eventInfoRetryBudget.retryDue(nextId, now: now.timeIntervalSince1970) else {
       pumpConnectQueue()
       return
     }
@@ -1337,7 +1340,8 @@ public final class BarnardEngine: NSObject {
     lastConnectAttemptAt[nextId] = now
 
     peripheralReadValues[nextId] = PeripheralGattValues(
-      eventInfoAttempt: eventInfoRetryBudget.beginAttempt(nextId, now: now.timeIntervalSince1970)
+      eventInfoAttempt: eventInfoRetryBudget.beginAttempt(nextId, now: now.timeIntervalSince1970),
+      eventInfoOnly: next.eventInfoOnly
     )
     b004ReadRetries[nextId] = 0
 
@@ -1433,6 +1437,7 @@ public final class BarnardEngine: NSObject {
     recoverable: Bool,
     extra: [String: Any] = [:]
   ) {
+    guard peripheralReadValues[id]?.eventInfoOnly != true else { return }
     let backoffSeconds = recoverable ? resolutionFailureBackoffSeconds : resolutionRejectedBackoffSeconds
     resolutionBackoffUntil[id] = Date().addingTimeInterval(backoffSeconds)
     var data: [String: Any] = [
@@ -1603,8 +1608,7 @@ public final class BarnardEngine: NSObject {
     guard let deadline else { return }
     DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline - now)) { [weak self, weak peripheral] in
       guard let self, let peripheral, self.isScanning, generation == self.discoveryGeneration else { return }
-      self.lastConnectAttemptAt.removeValue(forKey: id)
-      self.enqueueConnect(peripheral)
+      self.enqueueConnect(peripheral, eventInfoOnly: true)
     }
   }
 
@@ -2191,6 +2195,10 @@ extension BarnardEngine: CBPeripheralDelegate {
       finishConnection(peripheral)
     case eventCodeHashCharacteristicUUID:
       peripheralReadValues[id]?.eventCodeHash = value
+      if peripheralReadValues[id]?.eventInfoOnly == true {
+        readEventInfoAfterResolution(for: peripheral)
+        return
+      }
       let matches = eventCodeHashMatches(value)
       emitDebug(level: "trace", name: "gatt_read_event_code_hash", data: [
         "id": id.uuidString,
