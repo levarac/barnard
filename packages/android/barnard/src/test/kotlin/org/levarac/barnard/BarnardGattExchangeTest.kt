@@ -10,6 +10,9 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattServer
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanRecord
+import android.bluetooth.le.ScanResult
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import java.util.UUID
@@ -201,6 +204,45 @@ internal class BarnardGattExchangeTest {
         val pending = (field("peripheralReadValues").get(controller) as Map<*, *>)[device.address]!!
         assertTrue(!pending.javaClass.getDeclaredField("eventInfoAttempt").apply { isAccessible = true }.getBoolean(pending))
         callback.onConnectionStateChange(resolution, BluetoothGatt.GATT_FAILURE, BluetoothProfile.STATE_DISCONNECTED)
+    }
+
+    @Test
+    @Suppress("DEPRECATION", "UNCHECKED_CAST")
+    fun scanWaitsForGattBeforeExpiringBackoffOrRecordingRssi() {
+        val scan = controller.javaClass.getDeclaredMethod("createScanCallback")
+            .apply { isAccessible = true }.invoke(controller) as ScanCallback
+        field("scanCallback").set(controller, scan)
+        field("isScanning").setBoolean(controller, true)
+        val record = ScanRecord::class.java.getDeclaredMethod("parseFromBytes", ByteArray::class.java)
+            .apply { isAccessible = true }.invoke(null, byteArrayOf(5, 9) + "BNRD".toByteArray()) as ScanRecord
+        val result = ScanResult(device, record, -55, 1L)
+        val deadlines = field("resolutionBackoffUntilMs").get(controller) as MutableMap<String, Long>
+        val rssi = field("discoveredRssi").get(controller) as Map<String, Int>
+        deadlines[device.address] = 0L
+
+        whileBlockedBy(callback, { scan.onScanResult(1, result) }) {
+            assertNull(rssi[device.address])
+            assertEquals(0L, deadlines.getValue(device.address))
+            // The in-flight GATT failure extends the deadline before Scan may decide.
+            deadlines[device.address] = Long.MAX_VALUE
+        }
+
+        assertEquals(-55, rssi.getValue(device.address))
+        assertEquals(Long.MAX_VALUE, deadlines.getValue(device.address))
+        assertNull(field("activeGatt").get(controller))
+        assertTrue((field("connectQueue").get(controller) as Collection<*>).isEmpty())
+    }
+
+    @Test
+    fun stopWaitsForGattBeforeDisarmingWatchdog() {
+        val watchdog = Runnable {}
+        field("connectWatchdog").set(controller, watchdog)
+        field("isScanning").setBoolean(controller, true)
+
+        whileBlockedBy(callback, { controller.stopScan() }) {
+            assertSame(watchdog, field("connectWatchdog").get(controller))
+        }
+        assertNull(field("connectWatchdog").get(controller))
     }
 
     private fun whileBlockedBy(monitor: Any, operation: () -> Unit, check: () -> Unit) {

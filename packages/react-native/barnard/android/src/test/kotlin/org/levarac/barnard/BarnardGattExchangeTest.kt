@@ -326,6 +326,18 @@ internal class BarnardGattExchangeTest {
         assertTrue((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>).isEmpty())
     }
 
+    @Test
+    fun stopWaitsForGattBeforeDisarmingWatchdog() {
+        val watchdog = Runnable {}
+        field("connectWatchdog").set(controller, watchdog)
+        field("isScanning").setBoolean(controller, true)
+
+        whileBlockedBy(callback, { controller.stopScan() }) {
+            assertSame(watchdog, field("connectWatchdog").get(controller))
+        }
+        assertNull(field("connectWatchdog").get(controller))
+    }
+
     private fun whileBlockedBy(monitor: Any, operation: () -> Unit, check: () -> Unit) {
         val started = CountDownLatch(1)
         val task = FutureTask<Unit> {

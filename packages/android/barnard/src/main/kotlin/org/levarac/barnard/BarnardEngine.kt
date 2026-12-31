@@ -1012,7 +1012,6 @@ public class BarnardEngine(private val appContext: Context) {
         }
         scanCallback = null
         isScanning = false
-        cancelConnectWatchdog()
         resetPeerDiscoveryState("scan_stop")
 
         emitState("scan_stop")
@@ -1626,8 +1625,14 @@ public class BarnardEngine(private val appContext: Context) {
     }
 
     private fun handleScanResult(result: ScanResult) {
-        val device = result.device ?: return
-        val address = device.address ?: return
+        // Keep the Scan decision and queue insertion atomic with GATT, but connect
+        // on this turn, after releasing the monitor.
+        if (queueScanResult(result)) pumpConnectQueue()
+    }
+
+    private fun queueScanResult(result: ScanResult): Boolean = synchronized(gattCallback) {
+        val device = result.device ?: return false
+        val address = device.address ?: return false
         if (!isBarnardScanResult(result)) {
             emitDebug(
                 "trace",
@@ -1639,7 +1644,7 @@ public class BarnardEngine(private val appContext: Context) {
                     "isConnectable" to isConnectableResult(result),
                 )
             )
-            return
+            return false
         }
         val nowMs = System.currentTimeMillis()
         if (!isUsableRssi(result.rssi)) {
@@ -1648,11 +1653,11 @@ public class BarnardEngine(private val appContext: Context) {
                 "rssi" to result.rssi,
                 "name" to result.scanRecord?.deviceName
             ))
-            return
+            return false
         }
         if (!allowDuplicates) {
             val last = discoveredAt[address]
-            if (last != null && nowMs - last < 2_000) return
+            if (last != null && nowMs - last < 2_000) return false
         }
         discoveredRssi[address] = result.rssi
         discoveredAt[address] = nowMs
@@ -1673,6 +1678,7 @@ public class BarnardEngine(private val appContext: Context) {
             val currentEnin = currentEnin(nowMs).toLong()
             if (BarnardV2Policy.shouldEmitRssiUpdate(knownPeer.enin, currentEnin)) {
                 emitRssiUpdate(address, result.rssi, nowMs)
+                return false
             } else {
                 knownPeers.remove(address)
                 emitDebug("trace", "known_peer_rpid_expired", mapOf(
@@ -1680,16 +1686,12 @@ public class BarnardEngine(private val appContext: Context) {
                     "cachedEnin" to knownPeer.enin,
                     "currentEnin" to currentEnin,
                 ))
-                // Force a fresh resolution. enqueueConnect dedups against in-flight /
-                // queued connects, so following advertisements on the same address
-                // remain safe.
-                enqueueConnect(device)
             }
         } else if (isResolutionBackedOff(address, nowMs)) {
             emitResolutionBackoff(address, nowMs)
-        } else {
-            enqueueConnect(device)
+            return false
         }
+        queueConnectLocked(device)
     }
 
     private fun isBarnardScanResult(result: ScanResult): Boolean {
@@ -1714,23 +1716,25 @@ public class BarnardEngine(private val appContext: Context) {
     // MARK: - Connection Queue
 
     private fun enqueueConnect(device: BluetoothDevice, eventInfoOnly: Boolean = false) {
-        synchronized(gattCallback) {
-            val address = device.address ?: return
-            val nowMs = System.currentTimeMillis()
-            if (!eventInfoOnly && isResolutionBackedOff(address, nowMs) && !boundaryRetryOverrides.remove(address)) {
-                emitResolutionBackoff(address, nowMs)
-                return
-            }
-            if (connectQueue.any { it.device.address == address }) return
-            if (activeGatt?.device?.address == address || pendingConnect?.device?.address == address) return
+        if (synchronized(gattCallback) { queueConnectLocked(device, eventInfoOnly) }) pumpConnectQueue()
+    }
 
-            if (connectQueue.size >= maxConnectQueue) {
-                emitDebug("warn", "connect_queue_full", mapOf("max" to maxConnectQueue))
-                return
-            }
-            connectQueue.add(ConnectRequest(device, eventInfoOnly))
+    private fun queueConnectLocked(device: BluetoothDevice, eventInfoOnly: Boolean = false): Boolean {
+        val address = device.address ?: return false
+        val nowMs = System.currentTimeMillis()
+        if (!eventInfoOnly && isResolutionBackedOff(address, nowMs) && !boundaryRetryOverrides.remove(address)) {
+            emitResolutionBackoff(address, nowMs)
+            return false
         }
-        pumpConnectQueue()
+        if (connectQueue.any { it.device.address == address }) return false
+        if (activeGatt?.device?.address == address || pendingConnect?.device?.address == address) return false
+
+        if (connectQueue.size >= maxConnectQueue) {
+            emitDebug("warn", "connect_queue_full", mapOf("max" to maxConnectQueue))
+            return false
+        }
+        connectQueue.add(ConnectRequest(device, eventInfoOnly))
+        return true
     }
 
     private fun claimConnection(): PendingConnection? = synchronized(gattCallback) {

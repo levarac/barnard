@@ -424,7 +424,6 @@ internal class BarnardController(
         }
         scanCallback = null
         isScanning = false
-        cancelConnectWatchdog()
         resetPeerDiscoveryState("scan_stop")
 
         emitState("scan_stop")
@@ -432,6 +431,7 @@ internal class BarnardController(
     }
 
     private fun resetPeerDiscoveryState(reason: String): Unit = synchronized(gattCallback) {
+        cancelConnectWatchdog()
         mainHandler.removeCallbacksAndMessages(retryToken)
         connectQueue.clear()
         pendingConnect = null
