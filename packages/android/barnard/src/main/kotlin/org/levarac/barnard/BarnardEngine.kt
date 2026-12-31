@@ -247,6 +247,8 @@ public class BarnardEngine(private val appContext: Context) {
     private val pendingBoundaryRetryDevices: MutableMap<String, BluetoothDevice> = mutableMapOf()
     private val boundaryRetryBudget = BarnardV2Policy.BoundaryRetryBudget()
     @Volatile private var activeGatt: BluetoothGatt? = null
+    private class PendingConnection(val device: BluetoothDevice)
+    private var pendingConnect: PendingConnection? = null
 
     private val maxConnectQueue: Int = 20
     private val cooldownPerPeerMs: Long = 10_000
@@ -997,6 +999,7 @@ public class BarnardEngine(private val appContext: Context) {
         cancelConnectWatchdog()
         mainHandler.removeCallbacksAndMessages(retryToken)
         connectQueue.clear()
+        pendingConnect = null
         activeGatt?.close()
         activeGatt = null
 
@@ -1664,27 +1667,28 @@ public class BarnardEngine(private val appContext: Context) {
     // MARK: - Connection Queue
 
     private fun enqueueConnect(device: BluetoothDevice, eventInfoOnly: Boolean = false) {
-        val address = device.address ?: return
-        val nowMs = System.currentTimeMillis()
-        if (!eventInfoOnly && isResolutionBackedOff(address, nowMs)) {
-            emitResolutionBackoff(address, nowMs)
-            return
-        }
-        if (connectQueue.any { it.device.address == address }) return
-        if (activeGatt?.device?.address == address) return
+        synchronized(gattCallback) {
+            val address = device.address ?: return
+            val nowMs = System.currentTimeMillis()
+            if (!eventInfoOnly && isResolutionBackedOff(address, nowMs)) {
+                emitResolutionBackoff(address, nowMs)
+                return
+            }
+            if (connectQueue.any { it.device.address == address }) return
+            if (activeGatt?.device?.address == address || pendingConnect?.device?.address == address) return
 
-        if (connectQueue.size >= maxConnectQueue) {
-            emitDebug("warn", "connect_queue_full", mapOf("max" to maxConnectQueue))
-            return
+            if (connectQueue.size >= maxConnectQueue) {
+                emitDebug("warn", "connect_queue_full", mapOf("max" to maxConnectQueue))
+                return
+            }
+            connectQueue.add(ConnectRequest(device, eventInfoOnly))
         }
-        connectQueue.add(ConnectRequest(device, eventInfoOnly))
         pumpConnectQueue()
     }
 
-    @SuppressLint("MissingPermission")
-    private fun pumpConnectQueue() {
-        if (activeGatt != null) return
-        if (connectQueue.isEmpty()) return
+    private fun claimConnection(): PendingConnection? = synchronized(gattCallback) {
+        if (activeGatt != null || pendingConnect != null) return null
+        if (connectQueue.isEmpty()) return null
         val nowMs = System.currentTimeMillis()
         var shortestWaitMs = Long.MAX_VALUE
         val index = connectQueue.indexOfFirst {
@@ -1695,18 +1699,18 @@ public class BarnardEngine(private val appContext: Context) {
         }
         if (index < 0) {
             mainHandler.postDelayed({ pumpConnectQueue() }, shortestWaitMs)
-            return
+            return null
         }
         val request = connectQueue.removeAt(index)
         val device = request.device
         val key = device.address ?: ""
         if (!hasConnectPermission()) {
             emitConstraint("permission_denied", "Missing BLUETOOTH_CONNECT permission", requiredAction = "grant_permission")
-            return
+            return null
         }
         if (!eventInfoRetryBudget.canConnect(key, nowMs, request.eventInfoOnly)) {
-            pumpConnectQueue()
-            return
+            mainHandler.post { pumpConnectQueue() }
+            return null
         }
         lastConnectAttemptAtMs[key] = nowMs
         peripheralReadValues[key] = GattReadValues(
@@ -1714,22 +1718,45 @@ public class BarnardEngine(private val appContext: Context) {
             eventInfoOnly = request.eventInfoOnly,
         )
 
+        PendingConnection(device).also { pendingConnect = it }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun pumpConnectQueue() {
+        // Scan and GATT callbacks can already hold the monitor. Leave it before connectGatt.
+        if (Thread.holdsLock(gattCallback)) {
+            mainHandler.post { pumpConnectQueue() }
+            return
+        }
+        val pending = claimConnection() ?: return
+        val device = pending.device
+        val key = device.address ?: ""
         val startedAt = android.os.SystemClock.uptimeMillis()
-        val gatt =
-            if (Build.VERSION.SDK_INT >= 23) {
+        var gatt: BluetoothGatt? = null
+        var retired = false
+        try {
+            gatt = if (Build.VERSION.SDK_INT >= 23) {
                 device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
             } else {
                 @Suppress("DEPRECATION")
                 device.connectGatt(appContext, false, gattCallback)
             }
-        activeGatt = gatt
-        emitDebug("trace", "connect_attempt", mapOf("address" to device.address))
-        if (gatt != null) {
-            armConnectWatchdog(gatt, key, startedAt)
-        } else {
-            endGattAttempt(key)
-            pumpConnectQueue()
+        } finally {
+            synchronized(gattCallback) {
+                retired = pendingConnect !== pending
+                if (!retired) {
+                    pendingConnect = null
+                    activeGatt = gatt
+                    if (gatt == null) endGattAttempt(key)
+                }
+            }
         }
+        if (retired) {
+            gatt?.close()
+            return
+        }
+        emitDebug("trace", "connect_attempt", mapOf("address" to device.address))
+        if (gatt != null) armConnectWatchdog(gatt, key, startedAt) else pumpConnectQueue()
     }
 
     @SuppressLint("MissingPermission")

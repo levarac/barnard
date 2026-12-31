@@ -322,6 +322,27 @@ internal class BarnardGattExchangeTest {
     }
 
     @Test
+    fun resetCanRetireQueuedPeerBeforeConcurrentPumpClaimsIt() {
+        val queued = BluetoothAdapter.getDefaultAdapter().getRemoteDevice("02:00:00:00:00:02")
+        field("activeGatt").set(controller, gatt)
+        controller.javaClass.getDeclaredMethod(
+            "enqueueConnect", android.bluetooth.BluetoothDevice::class.java, Boolean::class.javaPrimitiveType
+        ).apply { isAccessible = true }.invoke(controller, queued, false)
+        field("activeGatt").set(controller, null)
+        val pump = controller.javaClass.getDeclaredMethod("pumpConnectQueue").apply { isAccessible = true }
+        val reset = controller.javaClass.getDeclaredMethod("resetPeerDiscoveryState", String::class.java)
+            .apply { isAccessible = true }
+        val queue = field("connectQueue").get(controller) as Collection<*>
+        assertTrue(queue.size == 1)
+        whileBlockedBy(callback, { pump.invoke(controller) }) {
+            assertTrue(queue.size == 1)
+            reset.invoke(controller, "scan_stop")
+        }
+        assertTrue(queue.isEmpty())
+        assertNull(field("activeGatt").get(controller))
+    }
+
+    @Test
     fun coolingPeerDoesNotDelayReadyPeer() {
         checkConnectionOrder(secondWaitMs = 0)
     }

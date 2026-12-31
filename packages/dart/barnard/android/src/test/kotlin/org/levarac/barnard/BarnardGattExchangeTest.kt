@@ -13,6 +13,10 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.flutter.plugin.common.MethodCall
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -88,6 +92,48 @@ internal class BarnardGattExchangeTest {
         callback.onCharacteristicRead(gatt, characteristic, BluetoothGatt.GATT_SUCCESS)
         assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
         assertTrue(shadow.isClosed)
+    }
+
+    private fun whileBlockedBy(monitor: Any, operation: () -> Unit, check: () -> Unit) {
+        val started = CountDownLatch(1)
+        val task = FutureTask<Unit> {
+            started.countDown()
+            operation()
+        }
+        val thread = Thread(task)
+        synchronized(monitor) {
+            thread.start()
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            // Wait for contention or completion, with an upper bound even on a stalled worker.
+            for (i in 1..500) {
+                if (thread.state == Thread.State.BLOCKED || task.isDone) break
+                thread.join(10)
+            }
+            assertEquals(Thread.State.BLOCKED, thread.state)
+            check()
+        }
+        task.get(5, TimeUnit.SECONDS)
+    }
+
+    @Test
+    fun resetCanRetireQueuedPeerBeforeConcurrentPumpClaimsIt() {
+        val queued = BluetoothAdapter.getDefaultAdapter().getRemoteDevice("02:00:00:00:00:02")
+        field("activeGatt").set(controller, gatt)
+        controller.javaClass.getDeclaredMethod(
+            "enqueueConnect", android.bluetooth.BluetoothDevice::class.java
+        ).apply { isAccessible = true }.invoke(controller, queued)
+        field("activeGatt").set(controller, null)
+        val pump = controller.javaClass.getDeclaredMethod("pumpConnectQueue").apply { isAccessible = true }
+        val reset = controller.javaClass.getDeclaredMethod("resetPeerDiscoveryState", String::class.java)
+            .apply { isAccessible = true }
+        val queue = field("connectQueue").get(controller) as Collection<*>
+        assertTrue(queue.size == 1)
+        whileBlockedBy(callback, { pump.invoke(controller) }) {
+            assertTrue(queue.size == 1)
+            reset.invoke(controller, "scan_stop")
+        }
+        assertTrue(queue.isEmpty())
+        assertNull(field("activeGatt").get(controller))
     }
 
     @Test
