@@ -93,6 +93,8 @@ void main() {
           source.finishConnectionEndMarker,
         );
         expect(finishConnection, isNot(contains("cancelConnectWatchdog()")));
+        expect(finishConnection, contains("centralManager?.cancelPeripheralConnection(peripheral)"));
+        expect(finishConnection, isNot(contains("peripheral.state != .disconnected")));
 
         final String didFailToConnect = _sliceBetween(
           text,

@@ -960,7 +960,7 @@ final class BarnardBleController: NSObject {
     peripheralReadValues.removeValue(forKey: id)
     b004ReadRetries.removeValue(forKey: id)
     lastDiscoveryNameById.removeValue(forKey: id)
-    if peripheral.state != .disconnected { centralManager?.cancelPeripheralConnection(peripheral) }
+    centralManager?.cancelPeripheralConnection(peripheral)
   }
 
   private func retryAfterRpidBoundaryCrossing(_ peripheral: CBPeripheral) {
