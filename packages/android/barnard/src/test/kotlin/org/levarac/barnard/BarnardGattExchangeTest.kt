@@ -283,4 +283,18 @@ internal class BarnardGattExchangeTest {
         assertTrue(until.getValue(device.address) == original)
         assertTrue(!budget.canStart(device.address, System.currentTimeMillis() + 60_000))
     }
+
+    @Test
+    @Config(shadows = [PendingGattServer::class])
+    fun disconnectedCentralLeavesNoEventInfoState() {
+        val server = startWhileAdvertising(firstStart = true)
+        val cb = server.gattServerCallback
+        cb.onConnectionStateChange(device, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+        cb.onConnectionStateChange(device, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        for (member in controller.javaClass.declaredFields.filter { it.name.startsWith("eventInfo") }) {
+            member.isAccessible = true
+            val state = member.get(controller) as? Map<*, *> ?: continue
+            assertTrue(member.name, state.isEmpty())
+        }
+    }
 }

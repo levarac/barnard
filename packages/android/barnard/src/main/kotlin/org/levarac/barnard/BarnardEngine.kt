@@ -150,7 +150,6 @@ public class BarnardEngine(private val appContext: Context) {
     private var eventInfoDisplayName: String? = null
     private data class EventInfoSnapshot(val value: ByteArray, @Volatile var lastRequestAtMs: Long)
     private val eventInfoStateLock = Any()
-    private val eventInfoConnectionEpochs: MutableMap<String, Long> = ConcurrentHashMap()
     private val eventInfoSnapshots: MutableMap<String, EventInfoSnapshot> = ConcurrentHashMap()
     private val eventInfoRetryBudget = BarnardEventInfoRetryBudget()
     private var eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(System.currentTimeMillis())
@@ -1074,7 +1073,6 @@ public class BarnardEngine(private val appContext: Context) {
         isAdvertising = false
         serviceRegistration.clear()?.close()
         synchronized(eventInfoStateLock) {
-            eventInfoConnectionEpochs.clear()
             eventInfoSnapshots.clear()
         }
         emitState("advertise_stop")
@@ -2180,10 +2178,7 @@ public class BarnardEngine(private val appContext: Context) {
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             val address = device.address ?: return
             synchronized(eventInfoStateLock) {
-                eventInfoSnapshots.keys.removeAll { it.startsWith("$address:") }
-                if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    eventInfoConnectionEpochs[address] = (eventInfoConnectionEpochs[address] ?: 0L) + 1L
-                }
+                if (serviceRegistration.owns(server)) eventInfoSnapshots.remove(address)
             }
         }
 
@@ -2281,15 +2276,14 @@ public class BarnardEngine(private val appContext: Context) {
 
     @SuppressLint("MissingPermission")
     private fun respondEventInfoRead(server: BluetoothGattServer, device: BluetoothDevice, requestId: Int, offset: Int) {
-        data class Outcome(val status: Int, val value: ByteArray?)
+        data class Outcome(val status: Int, val value: ByteArray?, val snapshot: EventInfoSnapshot? = null)
+        val key = device.address ?: ""
         // Own value vs relayed value is decided here, outside the lock's
         // snapshot bookkeeping, because it advances the relay first.
         val offsetZeroValue = if (offset == 0) eventInfoValueForRead() else null
         val outcome = synchronized(eventInfoStateLock) {
             val now = System.currentTimeMillis()
             eventInfoSnapshots.entries.removeIf { now - it.value.lastRequestAtMs > 30_000L }
-            val address = device.address ?: ""
-            val key = "$address:${eventInfoConnectionEpochs[address] ?: 0L}"
             if (offset == 0) {
                 if (offsetZeroValue == null) {
                     return@synchronized Outcome(BluetoothGatt.GATT_READ_NOT_PERMITTED, null)
@@ -2306,14 +2300,12 @@ public class BarnardEngine(private val appContext: Context) {
             }
             val slice = if (offset == snapshot.value.size) ByteArray(0) else snapshot.value.copyOfRange(offset, snapshot.value.size)
             if (offset == snapshot.value.size) eventInfoSnapshots.remove(key) else snapshot.lastRequestAtMs = now
-            Outcome(BluetoothGatt.GATT_SUCCESS, slice)
+            Outcome(BluetoothGatt.GATT_SUCCESS, slice, snapshot)
         }
         val responseSent = server.sendResponse(device, requestId, outcome.status, offset, outcome.value)
         if (shouldDiscardEventInfoSnapshotAfterResponse(outcome.status, responseSent)) {
-            val address = device.address ?: ""
-            val key = "$address:${eventInfoConnectionEpochs[address] ?: 0L}"
             synchronized(eventInfoStateLock) {
-                eventInfoSnapshots.remove(key)
+                if (eventInfoSnapshots[key] === outcome.snapshot) eventInfoSnapshots.remove(key)
             }
         }
     }
