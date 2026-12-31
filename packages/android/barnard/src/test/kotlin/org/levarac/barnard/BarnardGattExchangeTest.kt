@@ -36,6 +36,13 @@ import org.robolectric.shadows.ShadowBluetoothGattServer
 internal class PendingGattServer : ShadowBluetoothGattServer() {
     @Implementation
     fun addService(service: BluetoothGattService): Boolean = true
+
+    // Without a Bluetooth stack the framework reports that the response was not sent.
+    @Implementation
+    override fun sendResponse(device: BluetoothDevice, requestId: Int, status: Int, offset: Int, value: ByteArray?): Boolean {
+        super.sendResponse(device, requestId, status, offset, value)
+        return true
+    }
 }
 
 @RunWith(RobolectricTestRunner::class)
