@@ -98,7 +98,7 @@ private struct BarnardAdoptionReader {
   private let bytes: Data
   private var offset = 0
 
-  init(_ bytes: Data) { self.bytes = bytes }
+  init(_ bytes: Data) { self.bytes = Data(bytes) }
 
   mutating func readByte() throws -> UInt8 {
     guard offset < bytes.count else { throw BarnardAdoptionProtocolError.invalidLength }

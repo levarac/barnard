@@ -760,6 +760,18 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
     XCTAssertEqual(try BarnardB005V2Codec.serialize(payload), validB005)
   }
 
+  func testUnsignedBodyDecodersAcceptNonZeroBasedDataSlices() throws {
+    let vectors = try AdoptionCensusVectors.load()
+    let credential = try vectors.bytes("credential_unsigned_body")
+    let census = try vectors.bytes("census_unsigned_body")
+    let credentialSlice = (Data([0]) + credential).dropFirst()
+    let censusSlice = (Data([0]) + census).dropFirst()
+    XCTAssertEqual(credentialSlice.startIndex, 1)
+    XCTAssertEqual(censusSlice.startIndex, 1)
+    XCTAssertEqual(try BarnardAdoptionCredential.UnsignedBody.decode(credentialSlice).canonicalBytes(), credential)
+    XCTAssertEqual(try BarnardSignedWindowCensus.UnsignedBody.decode(censusSlice).canonicalBytes(), census)
+  }
+
   func testVectorParserDecodesEscapesAndRejectsDuplicateKeys() throws {
     let escaped = try AdoptionCensusVectors(contents: "value=first\\nsecond\\\\tail\n")
     XCTAssertEqual(try escaped.string("value"), "first\nsecond\\tail")
