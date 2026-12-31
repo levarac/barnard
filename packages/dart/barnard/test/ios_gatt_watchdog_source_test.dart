@@ -14,6 +14,33 @@ void main() {
         path: "../../react-native/barnard/ios/BarnardBleController.swift",
       ),
     ]) {
+      test("${source.name} ignores a stale disconnect after reset", () {
+        final String text = File(source.path).readAsStringSync();
+        final String disconnect = _sliceBetween(
+          text,
+          "didDisconnectPeripheral peripheral: CBPeripheral",
+          "cancelConnectWatchdog()",
+        );
+        expect(disconnect, contains("activePeripheral === peripheral"));
+        expect(disconnect, contains("activeDidConnect"));
+        expect(disconnect, contains("peripheral.state == .disconnected"));
+        expect(text, contains("activePeripheral = p\n      activeDidConnect = false"));
+        expect(
+          _sliceBetween(text, "didConnect peripheral:", "peripheral.discoverServices("),
+          contains("activeDidConnect = true"),
+        );
+      });
+
+      test("${source.name} discards a B004 retry across discovery resets", () {
+        final String retry = _sliceBetween(
+          File(source.path).readAsStringSync(),
+          'name: "gatt_b004_read_retry"',
+          "peripheral.readValue(for: characteristic)",
+        );
+        expect(retry, contains("let generation = discoveryGeneration"));
+        expect(retry, contains("generation == self.discoveryGeneration"));
+      });
+
       test("${source.name} keeps watchdog active until connection release", () {
         final String text = File(source.path).readAsStringSync();
 
