@@ -686,6 +686,22 @@ class BarnardAdoptionCensusContractTest {
     }
 
     @Test
+    fun b005RejectsUnpairedSurrogatesEvenWithMatchingReplacementHash() {
+        val vectors = AdoptionCensusVectors.load()
+        for (malformed in listOf("\uD800", "\uDC00")) {
+            val replacement = String(malformed.toByteArray(Charsets.UTF_8), Charsets.UTF_8)
+            val input = candidateInput(vectors, 4u, 7u, 1540u, credentialAuthorityKey = 1, displayName = replacement)
+            val valid = BarnardB005V2Codec.decode(input.b005Bytes)
+            val error = assertThrows(BarnardAdoptionProtocolException::class.java) {
+                BarnardB005V2Codec.serialize(
+                    BarnardB005V2Payload(malformed, valid.b004AdoptionScopeHash, valid.credential, valid.census),
+                )
+            }
+            assertEquals(BarnardAdoptionProtocolError.INVALID_DISPLAY_NAME, error.reason)
+        }
+    }
+
+    @Test
     fun b005_rejectsC1UnicodeControlInDisplayName() {
         val vectors = AdoptionCensusVectors.load()
         val malformed = b005V2(
@@ -895,6 +911,69 @@ class BarnardAdoptionCensusContractTest {
         assertEquals(BarnardSelfCheckWindowResult.PRESENT_SWITCH_PROMPT, noPeerTracker.completeWindow(local.windowIndex + 3uL))
     }
 
+    @Test
+    fun replacementRequiresEffectiveObservationAndSignedWindow() {
+        val vectors = AdoptionCensusVectors.load()
+        val window = vectors.ulong("replacement_effective_window")
+        val boundary = vectors.ulong("replacement_boundary")
+        fun bind(observed: ULong, signedWindow: ULong): BarnardVerifiedCensusCandidate {
+            val input = candidateInput(
+                vectors, 4u, 7u, observed.toUInt(), credentialAuthorityKey = 1,
+                windowIndex = signedWindow, effectiveWindow = window,
+            )
+            return BarnardVerifiedCensusCandidate.decodeAndBind(input.b005Bytes, input.registryDefinition, observed)
+        }
+        assertThrows(BarnardAdoptionProtocolException::class.java) { bind(boundary - 1uL, window - 1uL) }
+        assertThrows(BarnardAdoptionProtocolException::class.java) { bind(boundary - 1uL, window) }
+        assertThrows(BarnardAdoptionProtocolException::class.java) { bind(boundary, window - 1uL) }
+        bind(boundary, window)
+        bind(boundary + 300uL, window + 1uL)
+    }
+
+    @Test
+    fun decisionCountsIdenticalBytesOnceAndRejectsEquivocation() {
+        val vectors = AdoptionCensusVectors.load()
+        val policy = domainPolicy(vectors)
+        val now = vectors.ulong("decision_now")
+        fun bound(key: String) = candidate(
+            vectors, vectors.int(key).toUInt(), vectors.int("eligible_voter_count").toUInt(),
+            vectors.int("decision_observed_at").toUInt(), credentialAuthorityKey = 1,
+        )
+        val other = bound("equivocation_qualified")
+        for (key in listOf("qualified_voter_count", "equivocation_second_winner")) {
+            val winner = bound(key)
+            assertEquals(
+                BarnardAdoptionDecisionResult.AutoAdopt(winner.credentialId),
+                BarnardAdoptionDecision.evaluate(listOf(winner, winner), policy, now),
+            )
+            for (pair in listOf(listOf(winner, other), listOf(other, winner))) {
+                val decision = BarnardAdoptionDecision.evaluate(pair, policy, now)
+                assertTrue(decision is BarnardAdoptionDecisionResult.RequiresChooser)
+                assertEquals("CENSUS_EQUIVOCATION", (decision as BarnardAdoptionDecisionResult.RequiresChooser).reason.name)
+            }
+        }
+    }
+
+    @Test
+    fun decisionChecksCredentialExpiryWithinWindow() {
+        val vectors = AdoptionCensusVectors.load()
+        val policy = domainPolicy(vectors)
+        val observed = vectors.ulong("expiry_observed_at")
+        val expiry = vectors.ulong("expiry_valid_until")
+        val input = candidateInput(vectors, 4u, 7u, observed.toUInt(), credentialAuthorityKey = 1, validUntil = expiry)
+        val winner = BarnardVerifiedCensusCandidate.decodeAndBind(input.b005Bytes, input.registryDefinition, observed)
+        assertEquals(
+            BarnardAdoptionDecisionResult.AutoAdopt(winner.credentialId),
+            BarnardAdoptionDecision.evaluate(listOf(winner), policy, expiry - 1uL),
+        )
+        for (now in listOf(expiry, vectors.ulong("expiry_evaluated_at"))) {
+            assertEquals(
+                BarnardAdoptionDecisionResult.RequiresChooser(BarnardAdoptionFallbackReason.STALE_CANDIDATE),
+                BarnardAdoptionDecision.evaluate(listOf(winner), policy, now),
+            )
+        }
+    }
+
     private fun domainPolicy(
         vectors: AdoptionCensusVectors,
         authorityPublicKey: ByteArray? = null,
@@ -957,17 +1036,19 @@ class BarnardAdoptionCensusContractTest {
         censusAuthorityKey: Int = 2,
         windowIndex: ULong? = null,
         validFrom: ULong = 0uL,
+        effectiveWindow: ULong? = null,
+        validUntil: ULong = 10_000uL,
+        displayName: String = vectors.string("display_name"),
     ): BoundCandidateInput {
         val credentialAuthority = authorityKey(vectors, credentialAuthorityKey)
         val censusAuthority = authorityKey(vectors, censusAuthorityKey)
-        val displayName = vectors.string("display_name")
         val unsignedCredential = BarnardAdoptionCredential.UnsignedBody(
             admissionMode = admissionMode,
             eventId = sha256(credentialAuthority.publicKey),
             b004AdoptionScopeHash = vectors.bytes("b004_adoption_scope_hash"),
             displayNameHash = sha256(displayName.toByteArray(Charsets.UTF_8)),
             validFromUnixSeconds = validFrom,
-            validUntilUnixSeconds = 10_000uL,
+            validUntilUnixSeconds = validUntil,
             censusWindowSeconds = vectors.int("census_window_seconds").toUInt(),
         )
         val credential = BarnardAdoptionCredential.decode(
@@ -1002,6 +1083,8 @@ class BarnardAdoptionCensusContractTest {
             validUntilUnixSeconds = credential.unsignedBody.validUntilUnixSeconds,
             admissionMode = credential.unsignedBody.admissionMode,
             censusDomainPolicy = domainPolicy(vectors, censusAuthority.publicKey),
+            replacesCredentialId = effectiveWindow?.let { ByteArray(32) { 1 } },
+            effectiveWindowIndex = effectiveWindow,
         )
         return BoundCandidateInput(b005Bytes, registryDefinition)
     }

@@ -186,6 +186,7 @@ enum class BarnardB005EncodeError {
     /** The assembled envelope would not fit the 508-byte `signedEnvelope` bound. */
     ENVELOPE_LENGTH,
     SIGNATURE_LENGTH,
+    INVALID_CERTIFICATE,
 }
 
 /**
@@ -497,6 +498,12 @@ object BarnardB005EnvelopeV2 {
         if (total != 165 + 33 * fields.authorityKeys.size + nameBytes.size + fields.delegationCert.size || total > 508) {
             return refuse(BarnardB005EncodeError.ENVELOPE_LENGTH)
         }
+        // At least one ENIN in the half-open relay window must be covered by the certificate.
+        if (fields.delegationCert.isNotEmpty() && verifiedDelegateKey(
+                fields.delegationCert, eventId, fields.authorityKeys,
+                fields.validFromEnin, fields.relayExpiresAtEnin - 1, recoverer,
+            ) == null
+        ) return refuse(BarnardB005EncodeError.INVALID_CERTIFICATE)
         return BarnardB005EncodeResult.Encoded(BarnardB005UnsignedEnvelope(envelope, sha256(signatureDomain + envelope)))
     }
 
@@ -574,13 +581,9 @@ object BarnardB005EnvelopeV2 {
         }
         val certStart = certLengthOffset + 1; val signatureStart = certStart + certLength
         val signer: ByteArray? = if (certLength == 0) null else {
-            val c = parseCertificate(e.copyOfRange(certStart, signatureStart)) ?: return null
-            if (!c.eventId.contentEquals(eventId) || c.roles != 1UL || currentEnin.toULong() !in c.eninStart..c.eninEnd || !recoverer.isValidCompressedKey(c.delegateKey)) return null
-            val candidates = keys.filter { sha256("levarac:cose-kid:v1\u0000".encodeToByteArray() + it).copyOf(8).contentEquals(c.kid) }
-            if (candidates.size != 1) return null
-            val sigStructure = buildSigStructure(c.protectedBytes, c.payload) ?: return null
-            if (!signatureMatches(c.signature, sha256(sigStructure), candidates[0], recoverer, false)) return null
-            c.delegateKey
+            verifiedDelegateKey(
+                e.copyOfRange(certStart, signatureStart), eventId, keys, currentEnin, currentEnin, recoverer,
+            ) ?: return null
         }
         val signature = e.copyOfRange(signatureStart, e.size)
         val digest = sha256(signatureDomain + e.copyOfRange(0, signatureStart))
@@ -678,6 +681,26 @@ object BarnardB005EnvelopeV2 {
     }
 
     private data class Cert(val protectedBytes: ByteArray, val payload: ByteArray, val signature: ByteArray, val kid: ByteArray, val eventId: ByteArray, val delegateKey: ByteArray, val roles: ULong, val eninStart: ULong, val eninEnd: ULong)
+    private fun verifiedDelegateKey(
+        bytes: ByteArray,
+        eventId: ByteArray,
+        keys: List<ByteArray>,
+        firstEnin: Long,
+        lastEnin: Long,
+        recoverer: BarnardB005PublicKeyRecovering,
+    ): ByteArray? {
+        val c = parseCertificate(bytes) ?: return null
+        if (!c.eventId.contentEquals(eventId) || c.roles != 1UL ||
+            c.eninStart > lastEnin.toULong() || c.eninEnd < firstEnin.toULong() ||
+            !recoverer.isValidCompressedKey(c.delegateKey)
+        ) return null
+        val candidates = keys.filter { sha256("levarac:cose-kid:v1\u0000".encodeToByteArray() + it).copyOf(8).contentEquals(c.kid) }
+        if (candidates.size != 1) return null
+        val sigStructure = buildSigStructure(c.protectedBytes, c.payload) ?: return null
+        if (!signatureMatches(c.signature, sha256(sigStructure), candidates[0], recoverer, false)) return null
+        return c.delegateKey
+    }
+
     private fun parseCertificate(bytes: ByteArray): Cert? {
         if (bytes.size > 255) return null
         val r = CborReader(bytes)

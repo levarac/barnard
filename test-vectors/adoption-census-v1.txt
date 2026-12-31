@@ -75,3 +75,18 @@ maximum_b005_v2_bytes=386
 # copies of U+4E2D (3 UTF-8 bytes each) plus one ASCII byte: exactly 64 UTF-8
 # bytes, only 22 Unicode characters.
 boundary_display_name=中中中中中中中中中中中中中中中中中中中中中A
+
+# Credential expires within window 5 while the observation is still fresh.
+expiry_observed_at=1540
+expiry_valid_until=1550
+expiry_evaluated_at=1551
+
+# Same tuple and identical B005 bytes count once. Different signed counts conflict.
+decision_observed_at=1540
+decision_now=1550
+equivocation_qualified=1
+equivocation_second_winner=5
+
+# A replacement requires both the observation and the signed census to reach window 5.
+replacement_effective_window=5
+replacement_boundary=1500

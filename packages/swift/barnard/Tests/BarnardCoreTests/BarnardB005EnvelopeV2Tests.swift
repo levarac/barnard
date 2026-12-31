@@ -481,6 +481,34 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
     XCTAssertNil(refusal("Caf\u{00e9}"), "the NFC form of the same name must be accepted")
   }
 
+  func testEncoderDelegationCertificateVectors() throws {
+    let v = try load()
+    let base = vectorOneFields(v)
+    let cases = try loadFile("test-vectors/b005-encoder-certificates.txt")
+    XCTAssertEqual(cases.count, 7)
+    for (name, row) in cases {
+      let parts = row.split(separator: ",")
+      var cert = hex(v["v2_delegation_cert"]!)
+      switch parts[0] {
+      case "01": cert = [1]
+      case "damaged": cert[cert.count - 1] ^= 1
+      case "v2": break
+      default: return XCTFail("Unknown certificate in \(name)")
+      }
+      let expires = try XCTUnwrap(UInt32(parts[3]))
+      let fields = BarnardB005EnvelopeFields(
+        registrar: base.registrar, anchorOperator: base.anchorOperator,
+        nonce: parts[1] == "zero" ? [UInt8](repeating: 0, count: 32) : base.nonce,
+        authorityKeys: base.authorityKeys, joinMode: 1, eninSeconds: base.eninSeconds,
+        validFromEnin: try XCTUnwrap(UInt32(parts[2])), validThroughEnin: expires, relayExpiresAtEnin: expires,
+        eventCodeHash: base.eventCodeHash, eventDisplayName: base.eventDisplayName, delegationCert: cert)
+      switch BarnardB005EnvelopeV2.encodeUnsignedEnvelope(fields, nameValidator: nameValidator) {
+      case .success: XCTAssertEqual(parts[4], "encoded", name)
+      case .failure(let error): XCTAssertEqual(String(describing: error), String(parts[4]), name)
+      }
+    }
+  }
+
   /// The profile maximum: a 508-byte signed envelope inside a 512-byte container, which is the
   /// largest value B005 permits.
   ///
@@ -490,22 +518,38 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
   /// maximum that nobody can verify, and an acceptance-only test cannot see it. One byte over the
   /// bound must be a named refusal, never a shortened success.
   ///
-  /// From spec 122's formula `165 + 33n + L + C`: `n = 1`, `L = 64`, `C = 246` sums to exactly
-  /// 508, and the container adds its 4-byte header for exactly 512. Gated mode is used because
-  /// open mode would bind `eventCodeHash` to the derived `eventId` for an unrelated reason.
+  /// Two keys, a 55-byte name and a 222-byte signed certificate fill the envelope exactly.
   func testEncoderProducesTheProfileMaximumWithoutTruncating() throws {
     let v = try load()
-    func atSize(certLength: Int) -> BarnardB005EnvelopeFields {
+    let base = vectorOneFields(v)
+    let issuer = BarnardCoreSigning.deriveSigningKeyPair(deviceSecret: [UInt8](repeating: 7, count: 32), eventCode: "maximum")
+    let keys = (base.authorityKeys + [issuer.publicKeyCompressed]).sorted { $0.lexicographicallyPrecedes($1) }
+    let digest = try XCTUnwrap(BarnardB005EnvelopeV2.keySetDigest(keys))
+    let event = try XCTUnwrap(BarnardB005EnvelopeV2.computeEventId(
+      registrar: base.registrar, anchorOperator: base.anchorOperator, nonce: base.nonce, keySetDigest: digest))
+    let kid = Array(BarnardCoreCrypto.sha256(Array("levarac:cose-kid:v1\0".utf8) + issuer.publicKeyCompressed).prefix(8))
+    var header: [UInt8] = [0xa3, 1]
+    header += cborNegative47() + [3] + cborTextField("application/vnd.levarac.delegation-cert+cbor")
+    header += [4] + cborBytesField(kid)
+    var payload: [UInt8] = [0xa6, 1, 1, 2]
+    payload += cborBytesField(event) + [3] + cborBytesField(hex(v["v2_delegate_public_key"]!))
+    payload += [4, 1, 5] + cborUint(Int64(base.validFromEnin))
+    payload += [6] + cborUint(Int64(base.validThroughEnin))
+    let structure = try XCTUnwrap(BarnardB005EnvelopeV2.buildSigStructure(protected: header, payload: payload))
+    let signature = BarnardCoreSigning.signRecoverable(privateKey: issuer.privateKey, messageHash32: BarnardCoreCrypto.sha256(structure))
+    var cert: [UInt8] = [0xd2, 0x84]
+    cert += cborBytesField(header) + [0xa0] + cborBytesField(payload)
+    cert += cborBytesField(signature.r + signature.s)
+    XCTAssertEqual(cert.count, 222)
+    func atSize(nameLength: Int) -> BarnardB005EnvelopeFields {
       BarnardB005EnvelopeFields(
-        registrar: hex(v["registrar"]!), anchorOperator: hex(v["anchor_operator"]!), nonce: hex(v["nonce"]!),
-        authorityKeys: [hex(v["authority_public_key"]!)], joinMode: 1, eninSeconds: 300,
-        validFromEnin: 100, validThroughEnin: 112, relayExpiresAtEnin: 112,
-        eventCodeHash: hex(v["event_code_hash"]!),
-        eventDisplayName: String(repeating: "a", count: 64),
-        delegationCert: [UInt8](repeating: 7, count: certLength))
+        registrar: base.registrar, anchorOperator: base.anchorOperator, nonce: base.nonce,
+        authorityKeys: keys, joinMode: 1, eninSeconds: base.eninSeconds,
+        validFromEnin: base.validFromEnin, validThroughEnin: base.validThroughEnin, relayExpiresAtEnin: base.relayExpiresAtEnin,
+        eventCodeHash: base.eventCodeHash, eventDisplayName: String(repeating: "a", count: nameLength), delegationCert: cert)
     }
 
-    guard case .success(let unsigned) = BarnardB005EnvelopeV2.encodeUnsignedEnvelope(atSize(certLength: 246), nameValidator: nameValidator) else {
+    guard case .success(let unsigned) = BarnardB005EnvelopeV2.encodeUnsignedEnvelope(atSize(nameLength: 55), nameValidator: nameValidator) else {
       return XCTFail("the profile maximum must encode")
     }
     XCTAssertEqual(unsigned.toBeSigned.count, 508 - 65, "tbs is the envelope minus its signature")
@@ -520,9 +564,9 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
     XCTAssertEqual(BarnardB005EnvelopeV2.validateStructure(container: container), nil, "and the maximum must be structurally valid")
 
     // One byte over: a named refusal, not a shortened success.
-    if case .success(let over) = BarnardB005EnvelopeV2.encodeUnsignedEnvelope(atSize(certLength: 247), nameValidator: nameValidator) {
+    if case .success(let over) = BarnardB005EnvelopeV2.encodeUnsignedEnvelope(atSize(nameLength: 56), nameValidator: nameValidator) {
       XCTFail("509 bytes must be refused, not truncated to \(over.toBeSigned.count + 65)")
-    } else if case .failure(let e) = BarnardB005EnvelopeV2.encodeUnsignedEnvelope(atSize(certLength: 247), nameValidator: nameValidator) {
+    } else if case .failure(let e) = BarnardB005EnvelopeV2.encodeUnsignedEnvelope(atSize(nameLength: 56), nameValidator: nameValidator) {
       XCTAssertEqual(e, .envelopeLength, "one byte over the bound must name the length rule")
     }
   }

@@ -98,7 +98,7 @@ private struct BarnardAdoptionReader {
   private let bytes: Data
   private var offset = 0
 
-  init(_ bytes: Data) { self.bytes = bytes }
+  init(_ bytes: Data) { self.bytes = Data(bytes) }
 
   mutating func readByte() throws -> UInt8 {
     guard offset < bytes.count else { throw BarnardAdoptionProtocolError.invalidLength }
@@ -571,6 +571,11 @@ public struct BarnardRegistryEventDefinition: Equatable {
       censusDomainPolicy.isStructurallyValid,
       rotationFieldsAreStructurallyValid
     else { return .unverified }
+    if let effectiveWindowIndex = effectiveWindowIndex,
+      nowUnixSeconds / UInt64(body.censusWindowSeconds) < effectiveWindowIndex
+        || census.unsignedBody.windowIndex < effectiveWindowIndex {
+      return .unverified
+    }
     return .verified
   }
 
@@ -730,6 +735,7 @@ public enum BarnardAdoptionFallbackReason: Equatable {
   case noAuthoritativeCensus
   case invalidDomainPolicy
   case noCandidateInDomain
+  case censusEquivocation
 }
 
 public enum BarnardAdoptionDecisionResult: Equatable {
@@ -786,24 +792,32 @@ public enum BarnardAdoptionDecision {
     }) {
       return .requiresChooser(.staleCandidate)
     }
-    if candidates.contains(where: { $0.qualifiedVoterCount > $0.eligibleVoterCount }) {
+    var unique: [BarnardCensusTuple: BarnardVerifiedCensusCandidate] = [:]
+    for candidate in candidates {
+      let tuple = candidate.censusTuple
+      if let previous = unique[tuple], previous.exactB005Bytes != candidate.exactB005Bytes {
+        return .requiresChooser(.censusEquivocation)
+      }
+      unique[tuple] = candidate
+    }
+    if unique.values.contains(where: { $0.qualifiedVoterCount > $0.eligibleVoterCount }) {
       return .requiresChooser(.inconsistentEligibility)
     }
-    let denominators = Set(candidates.map(\.eligibleVoterCount))
+    let denominators = Set(unique.values.map(\.eligibleVoterCount))
     guard denominators.count == 1, let eligible = denominators.first else {
       return .requiresChooser(.inconsistentEligibility)
     }
-    let aggregateQualified = candidates.reduce(UInt64(0)) { $0 + UInt64($1.qualifiedVoterCount) }
+    let aggregateQualified = unique.values.reduce(UInt64(0)) { $0 + UInt64($1.qualifiedVoterCount) }
     guard aggregateQualified <= UInt64(eligible) else {
       return .requiresChooser(.inconsistentEligibility)
     }
     guard eligible >= domainPolicy.minimumEligibleVoterCount else {
       return .requiresChooser(.insufficientEvidence)
     }
-    guard let winner = candidates.max(by: { $0.qualifiedVoterCount < $1.qualifiedVoterCount }) else {
+    guard let winner = unique.values.max(by: { $0.qualifiedVoterCount < $1.qualifiedVoterCount }) else {
       return .requiresChooser(.noClearMajority)
     }
-    let topCount = candidates.filter { $0.qualifiedVoterCount == winner.qualifiedVoterCount }.count
+    let topCount = unique.values.filter { $0.qualifiedVoterCount == winner.qualifiedVoterCount }.count
     guard topCount == 1,
       winner.qualifiedVoterCount >= domainPolicy.minimumQualifiedVoterCount,
       UInt64(winner.qualifiedVoterCount) * 2 > UInt64(eligible)

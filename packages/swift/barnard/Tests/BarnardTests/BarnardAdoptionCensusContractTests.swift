@@ -777,6 +777,18 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
     XCTAssertEqual(try BarnardB005V2Codec.serialize(payload), validB005)
   }
 
+  func testUnsignedBodyDecodersAcceptNonZeroBasedDataSlices() throws {
+    let vectors = try AdoptionCensusVectors.load()
+    let credential = try vectors.bytes("credential_unsigned_body")
+    let census = try vectors.bytes("census_unsigned_body")
+    let credentialSlice = (Data([0]) + credential).dropFirst()
+    let censusSlice = (Data([0]) + census).dropFirst()
+    XCTAssertEqual(credentialSlice.startIndex, 1)
+    XCTAssertEqual(censusSlice.startIndex, 1)
+    XCTAssertEqual(try BarnardAdoptionCredential.UnsignedBody.decode(credentialSlice).canonicalBytes(), credential)
+    XCTAssertEqual(try BarnardSignedWindowCensus.UnsignedBody.decode(censusSlice).canonicalBytes(), census)
+  }
+
   func testVectorParserDecodesEscapesAndRejectsDuplicateKeys() throws {
     let escaped = try AdoptionCensusVectors(contents: "value=first\\nsecond\\\\tail\n")
     XCTAssertEqual(try escaped.string("value"), "first\nsecond\\tail")
@@ -861,6 +873,79 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
     XCTAssertEqual(noPeerTracker.completeWindow(local.windowIndex + 3), .presentSwitchPrompt)
   }
 
+  func testDecisionChecksCredentialExpiryWithinWindow() throws {
+    let vectors = try AdoptionCensusVectors.load()
+    let policy = try domainPolicy(vectors)
+    let observed = try vectors.uint64("expiry_observed_at")
+    let expiry = try vectors.uint64("expiry_valid_until")
+    let input = try candidateInput(
+      vectors, qualified: 4, eligible: 7, observedAt: observed,
+      credentialAuthorityKey: 1, validUntil: expiry
+    )
+    let winner = try BarnardVerifiedCensusCandidate.decodeAndBind(
+      b005Bytes: input.b005Bytes, registryDefinition: input.registryDefinition,
+      observedAtUnixSeconds: observed
+    )
+    XCTAssertEqual(
+      BarnardAdoptionDecision.evaluate(candidates: [winner], domainPolicy: policy, nowUnixSeconds: expiry - 1),
+      .autoAdopt(credentialId: winner.credentialId)
+    )
+    for now in [expiry, try vectors.uint64("expiry_evaluated_at")] {
+      XCTAssertEqual(
+        BarnardAdoptionDecision.evaluate(candidates: [winner], domainPolicy: policy, nowUnixSeconds: now),
+        .requiresChooser(.staleCandidate)
+      )
+    }
+  }
+
+  func testDecisionCountsIdenticalBytesOnceAndRejectsEquivocation() throws {
+    let vectors = try AdoptionCensusVectors.load()
+    let policy = try domainPolicy(vectors)
+    let now = try vectors.uint64("decision_now")
+    func bound(_ key: String) throws -> BarnardVerifiedCensusCandidate {
+      try candidate(
+        vectors, qualified: vectors.uint16(key), eligible: vectors.uint16("eligible_voter_count"),
+        observedAt: vectors.uint64("decision_observed_at"), credentialAuthorityKey: 1
+      )
+    }
+    let other = try bound("equivocation_qualified")
+    for key in ["qualified_voter_count", "equivocation_second_winner"] {
+      let winner = try bound(key)
+      XCTAssertEqual(
+        BarnardAdoptionDecision.evaluate(candidates: [winner, winner], domainPolicy: policy, nowUnixSeconds: now),
+        .autoAdopt(credentialId: winner.credentialId)
+      )
+      for pair in [[winner, other], [other, winner]] {
+        let decision = BarnardAdoptionDecision.evaluate(candidates: pair, domainPolicy: policy, nowUnixSeconds: now)
+        guard case .requiresChooser(let reason) = decision else {
+          return XCTFail("Conflicting bytes must require a chooser")
+        }
+        XCTAssertEqual(String(describing: reason), "censusEquivocation")
+      }
+    }
+  }
+
+  func testReplacementRequiresEffectiveObservationAndSignedWindow() throws {
+    let vectors = try AdoptionCensusVectors.load()
+    let window = try vectors.uint64("replacement_effective_window")
+    let boundary = try vectors.uint64("replacement_boundary")
+    func bind(_ observed: UInt64, _ signedWindow: UInt64) throws -> BarnardVerifiedCensusCandidate {
+      let input = try candidateInput(
+        vectors, qualified: 4, eligible: 7, observedAt: observed, credentialAuthorityKey: 1,
+        windowIndex: signedWindow, effectiveWindow: window
+      )
+      return try BarnardVerifiedCensusCandidate.decodeAndBind(
+        b005Bytes: input.b005Bytes, registryDefinition: input.registryDefinition,
+        observedAtUnixSeconds: observed
+      )
+    }
+    XCTAssertThrowsError(try bind(boundary - 1, window - 1))
+    XCTAssertThrowsError(try bind(boundary - 1, window))
+    XCTAssertThrowsError(try bind(boundary, window - 1))
+    XCTAssertNoThrow(try bind(boundary, window))
+    XCTAssertNoThrow(try bind(boundary + 300, window + 1))
+  }
+
   private func domainPolicy(
     _ vectors: AdoptionCensusVectors,
     authorityPublicKey: Data? = nil
@@ -918,7 +1003,9 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
     credentialAuthorityKey: Int,
     censusAuthorityKey: Int = 2,
     windowIndex: UInt64? = nil,
-    validFrom: UInt64 = 0
+    validFrom: UInt64 = 0,
+    validUntil: UInt64 = 10_000,
+    effectiveWindow: UInt64? = nil
   ) throws -> BoundCandidateInput {
     let credentialAuthority = try authorityKey(vectors, index: credentialAuthorityKey)
     let censusAuthority = try authorityKey(vectors, index: censusAuthorityKey)
@@ -929,7 +1016,7 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
       b004AdoptionScopeHash: try vectors.bytes("b004_adoption_scope_hash"),
       displayNameHash: BarnardCrypto.sha256(Data(displayName.utf8)),
       validFromUnixSeconds: validFrom,
-      validUntilUnixSeconds: 10_000,
+      validUntilUnixSeconds: validUntil,
       censusWindowSeconds: UInt32(try vectors.int("census_window_seconds"))
     )
     let credential = try BarnardAdoptionCredential.decode(
@@ -966,7 +1053,9 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
       validFromUnixSeconds: credential.unsignedBody.validFromUnixSeconds,
       validUntilUnixSeconds: credential.unsignedBody.validUntilUnixSeconds,
       admissionMode: credential.unsignedBody.admissionMode,
-      censusDomainPolicy: try domainPolicy(vectors, authorityPublicKey: censusAuthority.publicKey)
+      censusDomainPolicy: try domainPolicy(vectors, authorityPublicKey: censusAuthority.publicKey),
+      replacesCredentialId: effectiveWindow == nil ? nil : Data(repeating: 1, count: 32),
+      effectiveWindowIndex: effectiveWindow
     )
     return BoundCandidateInput(b005Bytes: b005Bytes, registryDefinition: registryDefinition)
   }
