@@ -128,6 +128,7 @@ internal class BarnardController(
     private val connectQueue: ArrayDeque<BluetoothDevice> = ArrayDeque()
     private val lastConnectAttemptAtMs: MutableMap<String, Long> = mutableMapOf()
     private val resolutionBackoffUntilMs: MutableMap<String, Long> = mutableMapOf()
+    private val retryToken = Any()
     private val pendingBoundaryRetryDevices: MutableMap<String, BluetoothDevice> = mutableMapOf()
     private val boundaryRetryBudget = BarnardV2Policy.BoundaryRetryBudget()
     @Volatile private var activeGatt: BluetoothGatt? = null
@@ -413,6 +414,7 @@ internal class BarnardController(
     }
 
     private fun resetPeerDiscoveryState(reason: String): Unit = synchronized(gattCallback) {
+        mainHandler.removeCallbacksAndMessages(retryToken)
         connectQueue.clear()
         activeGatt?.close()
         activeGatt = null
@@ -921,9 +923,11 @@ internal class BarnardController(
     private fun createScanCallback(): ScanCallback {
         return object : ScanCallback() {
             override fun onScanFailed(errorCode: Int) {
+                if (scanCallback !== this) return
                 Log.e(TAG, "onScanFailed: errorCode=$errorCode")
                 emitError("scan_failed", "errorCode=$errorCode", recoverable = true)
                 isScanning = false
+                resetPeerDiscoveryState("scan_failed")
                 emitState("scan_failed")
             }
 
@@ -1157,11 +1161,10 @@ internal class BarnardController(
 
     private fun schedulePendingBoundaryRetry(address: String) {
         val device = pendingBoundaryRetryDevices.remove(address) ?: return
-        mainHandler.postDelayed(
-            {
-                if (isScanning) enqueueConnect(device)
-            },
-            BarnardCrypto.rpidBoundaryRetryDelayMs
+        mainHandler.postAtTime(
+            { if (isScanning) enqueueConnect(device) },
+            retryToken,
+            android.os.SystemClock.uptimeMillis() + BarnardCrypto.rpidBoundaryRetryDelayMs
         )
     }
 

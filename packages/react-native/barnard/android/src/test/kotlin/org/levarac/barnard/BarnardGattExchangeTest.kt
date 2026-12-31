@@ -230,4 +230,20 @@ internal class BarnardGattExchangeTest {
         assertTrue(reads.isEmpty())
         assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
     }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun resetCancelsBoundaryRetryEvenWhenScanRestarts() {
+        val pending = field("pendingBoundaryRetryDevices").get(controller) as MutableMap<String, android.bluetooth.BluetoothDevice>
+        pending[device.address] = device
+        controller.javaClass.getDeclaredMethod("schedulePendingBoundaryRetry", String::class.java)
+            .apply { isAccessible = true }.invoke(controller, device.address)
+        controller.javaClass.getDeclaredMethod("resetPeerDiscoveryState", String::class.java)
+            .apply { isAccessible = true }.invoke(controller, "scan_stop")
+        field("isScanning").setBoolean(controller, true)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(1, java.util.concurrent.TimeUnit.SECONDS)
+        assertTrue((field("lastConnectAttemptAtMs").get(controller) as Map<*, *>).isEmpty())
+        assertNull(field("activeGatt").get(controller))
+    }
 }

@@ -241,6 +241,7 @@ public class BarnardEngine(private val appContext: Context) {
     private val connectQueue: ArrayDeque<BluetoothDevice> = ArrayDeque()
     private val lastConnectAttemptAtMs: MutableMap<String, Long> = mutableMapOf()
     private val resolutionBackoffUntilMs: MutableMap<String, Long> = mutableMapOf()
+    private val retryToken = Any()
     private val pendingBoundaryRetryDevices: MutableMap<String, BluetoothDevice> = mutableMapOf()
     private val boundaryRetryBudget = BarnardV2Policy.BoundaryRetryBudget()
     @Volatile private var activeGatt: BluetoothGatt? = null
@@ -954,6 +955,7 @@ public class BarnardEngine(private val appContext: Context) {
     }
 
     private fun resetPeerDiscoveryState(reason: String): Unit = synchronized(gattCallback) {
+        mainHandler.removeCallbacksAndMessages(retryToken)
         connectQueue.clear()
         activeGatt?.close()
         activeGatt = null
@@ -1508,9 +1510,11 @@ public class BarnardEngine(private val appContext: Context) {
     private fun createScanCallback(): ScanCallback {
         return object : ScanCallback() {
             override fun onScanFailed(errorCode: Int) {
+                if (scanCallback !== this) return
                 Log.e(TAG, "onScanFailed: errorCode=$errorCode")
                 emitError("scan_failed", "errorCode=$errorCode", recoverable = true)
                 isScanning = false
+                resetPeerDiscoveryState("scan_failed")
                 emitState("scan_failed")
             }
 
@@ -1767,11 +1771,10 @@ public class BarnardEngine(private val appContext: Context) {
 
     private fun schedulePendingBoundaryRetry(address: String) {
         val device = pendingBoundaryRetryDevices.remove(address) ?: return
-        mainHandler.postDelayed(
-            {
-                if (isScanning) enqueueConnect(device)
-            },
-            BarnardCrypto.rpidBoundaryRetryDelayMs
+        mainHandler.postAtTime(
+            { if (isScanning) enqueueConnect(device) },
+            retryToken,
+            android.os.SystemClock.uptimeMillis() + BarnardCrypto.rpidBoundaryRetryDelayMs
         )
     }
 
@@ -1925,12 +1928,12 @@ public class BarnardEngine(private val appContext: Context) {
             val device = gatt.device
             if (releaseNow) releaseConnection(gatt) else finishConnection(gatt)
             if (deadlineMs != null && device != null) {
-                mainHandler.postDelayed({
+                mainHandler.postAtTime({
                     if (isScanning) {
                         lastConnectAttemptAtMs.remove(address)
                         enqueueConnect(device)
                     }
-                }, deadlineMs - nowMs)
+                }, retryToken, android.os.SystemClock.uptimeMillis() + (deadlineMs - nowMs))
             }
         }
 
