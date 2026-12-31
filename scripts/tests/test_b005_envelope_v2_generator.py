@@ -65,6 +65,7 @@ class B005EnvelopeVectorGeneratorTest(unittest.TestCase):
 
     def test_workflow_path_filters_name_only_existing_inputs(self):
         workflow = (ROOT / ".github/workflows/b005-envelope-vectors.yml").read_text()
+        pull_request, push = workflow.split("jobs:", 1)[0].split("  push:", 1)
         for path in (
             "scripts/b005-envelope-v2-generator.py",
             "scripts/b005-envelope-v2-fixtures.json",
@@ -72,7 +73,9 @@ class B005EnvelopeVectorGeneratorTest(unittest.TestCase):
             "test-vectors/b005-envelope-v2.txt",
             ".github/workflows/b005-envelope-vectors.yml",
         ):
-            self.assertIn(f'"{path}"', workflow)
+            for event, trigger in (("pull_request", pull_request), ("push", push)):
+                with self.subTest(event=event, path=path):
+                    self.assertIn(f'      - "{path}"', trigger.splitlines())
             self.assertTrue((ROOT / path).exists(), path)
 
 
