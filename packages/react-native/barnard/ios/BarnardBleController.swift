@@ -73,6 +73,7 @@ final class BarnardBleController: NSObject {
   private var boundaryRetryBudget = BarnardV2Policy.BoundaryRetryBudget()
   private var activePeripheral: CBPeripheral?
   private var activeDidConnect = false
+  private let cancelledConnections = NSHashTable<CBPeripheral>(options: [.weakMemory, .objectPointerPersonality])
 
   private let maxConcurrentConnections = 1
   private let cooldownPerPeerSeconds: TimeInterval = 10
@@ -432,6 +433,7 @@ final class BarnardBleController: NSObject {
     connectQueue.removeAll()
     if let active = activePeripheral {
       active.delegate = nil
+      cancelledConnections.add(active)
       centralManager?.cancelPeripheralConnection(active)
     }
     activePeripheral = nil
@@ -656,6 +658,7 @@ final class BarnardBleController: NSObject {
         }
         self.finishConnection(pinned)
       }
+      self.cancelledConnections.add(pinned)
       self.activePeripheral = nil
       self.schedulePendingBoundaryRetry(id)
       self.pumpConnectQueue()
@@ -1125,7 +1128,8 @@ extension BarnardBleController: CBCentralManagerDelegate {
   }
 
   func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-    guard activePeripheral?.identifier == peripheral.identifier else {
+    cancelledConnections.remove(peripheral)
+    guard activePeripheral === peripheral, peripheral.state == .disconnected else {
       emitDebug(level: "trace", name: "stale_connect_failed_ignored", data: [
         "id": peripheral.identifier.uuidString,
       ])
@@ -1149,7 +1153,10 @@ extension BarnardBleController: CBCentralManagerDelegate {
 
   func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
     // CoreBluetooth can reuse the same object while a cancelled connection is winding down.
-    guard activePeripheral === peripheral, activeDidConnect, peripheral.state == .disconnected else {
+    let wasCancelled = cancelledConnections.contains(peripheral)
+    cancelledConnections.remove(peripheral)
+    guard activePeripheral === peripheral, activeDidConnect || !wasCancelled,
+          peripheral.state == .disconnected else {
       emitDebug(level: "trace", name: "stale_disconnect_ignored", data: [
         "id": peripheral.identifier.uuidString,
       ])

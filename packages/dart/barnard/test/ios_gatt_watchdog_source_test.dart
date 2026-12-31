@@ -35,6 +35,20 @@ void main() {
         );
       });
 
+      test("${source.name} releases a dropped peer before didConnect", () {
+        final String text = File(source.path).readAsStringSync();
+        final String disconnect = _sliceBetween(
+          text,
+          "didDisconnectPeripheral peripheral: CBPeripheral",
+          "cancelConnectWatchdog()",
+        );
+        expect(text, contains("cancelledConnections.add(active)"));
+        expect(text, contains("cancelledConnections.add(pinned)"));
+        expect(disconnect, contains("cancelledConnections.contains(peripheral)"));
+        expect(disconnect, contains("cancelledConnections.remove(peripheral)"));
+        expect(disconnect, contains("activeDidConnect || !wasCancelled"));
+      });
+
       test("${source.name} discards a B004 retry across discovery resets", () {
         final String retry = _sliceBetween(
           File(source.path).readAsStringSync(),

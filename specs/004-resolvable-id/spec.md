@@ -152,7 +152,9 @@ clears per-connection GATT state, releases the active slot, and resumes the
 connect queue.
 
 A callback from a retired connection MUST NOT release a newer connection
-to the same peer. A delayed B004 read belongs to the connection that
+to the same peer. An unexpected disconnect MUST release the active slot
+even if the Central has not processed the connection notification yet.
+A delayed B004 read belongs to the connection that
 scheduled it and MUST NOT run after that connection ends.
 
 A per-peer cooldown MUST NOT delay a queued peer that is ready. If all
