@@ -123,6 +123,26 @@ internal class BarnardGattExchangeTest {
     }
 
     @Test
+    @Suppress("UNCHECKED_CAST")
+    fun failedDisconnectAfterResolutionKeepsPeerWithoutBackoff() {
+        shadow.addDiscoverableService(service)
+        shadow.setGattCallback(object : BluetoothGattCallback() {})
+        connected()
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        reads[device.address] = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        val rpid = characteristic("rpidCharUuid").apply { setValue(ByteArray(17) { 1 }) }
+        callback.onCharacteristicRead(gatt, rpid, BluetoothGatt.GATT_SUCCESS)
+        assertTrue(reads.isEmpty())
+        assertSame(gatt, field("activeGatt").get(controller))
+
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_FAILURE, BluetoothProfile.STATE_DISCONNECTED)
+        assertNull(field("activeGatt").get(controller))
+        assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
+        assertNull((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
+    }
+
+    @Test
     fun disconnectWithoutPendingReadDoesNotBackOff() {
         field("activeGatt").set(controller, gatt)
         callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)

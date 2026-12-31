@@ -432,6 +432,13 @@ internal class BarnardGattExchangeTest {
         assertTrue(attempts.isEmpty())
         val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
         assertTrue(budget.canStart(device.address, System.currentTimeMillis()))
+
+        field("isScanning").setBoolean(controller, true)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_FAILURE, BluetoothProfile.STATE_DISCONNECTED)
+        assertNull((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(BarnardCrypto.rpidBoundaryRetryDelayMs, TimeUnit.MILLISECONDS)
+        assertEquals(device, (field("activeGatt").get(controller) as BluetoothGatt).device)
     }
 
     @Test
@@ -532,6 +539,26 @@ internal class BarnardGattExchangeTest {
             val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
             assertTrue(budget.retryDue(peer.address, System.currentTimeMillis() + 31_000))
         }
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun failedDisconnectAfterResolutionKeepsPeerWithoutBackoff() {
+        shadow.addDiscoverableService(service)
+        shadow.setGattCallback(object : BluetoothGattCallback() {})
+        connected()
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        reads[device.address] = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        val rpid = characteristic("rpidCharUuid").apply { setValue(ByteArray(17) { 1 }) }
+        callback.onCharacteristicRead(gatt, rpid, BluetoothGatt.GATT_SUCCESS)
+        assertTrue(reads.isEmpty())
+        assertSame(gatt, field("activeGatt").get(controller))
+
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_FAILURE, BluetoothProfile.STATE_DISCONNECTED)
+        assertNull(field("activeGatt").get(controller))
+        assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
+        assertNull((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
     }
 
     @Test
