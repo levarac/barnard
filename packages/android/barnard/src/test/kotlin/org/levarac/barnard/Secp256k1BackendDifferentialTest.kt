@@ -17,6 +17,29 @@ class Secp256k1BackendDifferentialTest {
     private val legacy: Secp256k1Backend = HandRolledSecp256k1Backend
 
     @Test
+    fun digestBoundariesAndRetrySignature() {
+        val profile = vectors("secp256k1-ecdsa-v1.txt")
+        val key = BigInteger(profile.getValue("private_key_valid"), 16)
+        val publicKey = hex(profile.getValue("public_key_compressed"))
+        for (name in listOf("order", "above_order", "retry")) {
+            val digest = hex(profile.getValue("${name}_hash"))
+            val r = hex(profile.getValue("${name}_r"))
+            val s = hex(profile.getValue("${name}_s"))
+            val v = profile.getValue("${name}_v").toInt()
+            for (backend in listOf(production, legacy)) {
+                assertArrayEquals(name, publicKey, backend.recoverPublicKey(v, r, s, digest))
+                // Only the fixture signer can force rejection of the first candidate.
+                if (name != "retry") {
+                    val signature = backend.signRecoverable(key, digest)
+                    assertArrayEquals(name, r, signature.r)
+                    assertArrayEquals(name, s, signature.s)
+                    assertEquals(name, v, signature.v)
+                }
+            }
+        }
+    }
+
+    @Test
     fun vectorsAndTwoHundredSeededPairs_areByteIdentical() {
         val owner = vectors("owner-key-v1.txt")
         for (prefix in listOf("owner_zero", "owner_seq")) {

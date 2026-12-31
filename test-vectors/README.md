@@ -10,9 +10,14 @@ by the test suites of every other implementation (starting with
 `packages/android/barnard`'s Kotlin implementation).
 
 Negative/boundary profile files may instead name an independent reference in
-their header. `secp256k1-ecdsa-v1.txt` uses Python `ecdsa` 0.19.1 so the
-hand-rolled implementations are not used to manufacture their own expected
-answers. Invalid encodings and scalar boundaries are literal test inputs.
+their header. The original `secp256k1-ecdsa-v1.txt` signature comes from
+Python `ecdsa` 0.19.1. Run `python3 scripts/b005-envelope-v2-generator.py
+--secp256k1 --check` to reproduce it and check the generated suffix.
+Use `--output test-vectors/secp256k1-ecdsa-v1.txt` in place of `--check` to
+refresh that suffix. The two order cases pass digests directly to each
+signer. The retry case discards the first RFC 6979 candidate deliberately.
+The native tests check recovery for that signature, since their signing
+interfaces take no candidate selector. Invalid encodings and scalar boundaries are literal test inputs.
 
 ## Why this exists
 
