@@ -123,8 +123,7 @@ final class BarnardEngineB002ReadResponseTests: XCTestCase {
 }
 
 final class BarnardEngineGattTests: XCTestCase {
-  private func beginServices(_ engine: BarnardEngine, count: Int) -> UUID {
-    let peer = UUID()
+  private func beginServices(_ engine: BarnardEngine, count: Int, peer: UUID = UUID()) -> UUID {
     let uuid = CBUUID(string: "0000B001-0000-1000-8000-00805F9B34FB")
     let services = (0..<count).map { _ in CBMutableService(type: uuid, primary: true) }
     XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: Date()))
@@ -183,18 +182,40 @@ final class BarnardEngineGattTests: XCTestCase {
     XCTAssertFalse(engine.isResolutionBackedOff(peer, now: Date()))
   }
 
-  private func crossBoundaryAfterMismatch(_ engine: BarnardEngine, version: UInt8) throws -> UUID {
-    let peer = beginServices(engine, count: 2)
+  private func crossBoundaryAfterMismatch(_ engine: BarnardEngine, version: UInt8, peer: UUID = UUID()) throws -> UUID {
+    _ = beginServices(engine, count: 2, peer: peer)
     XCTAssertFalse(engine.shouldReadRpid(peer, afterB004: Data([1])))
     XCTAssertFalse(engine.canEnqueue(peer, eventInfoOnly: false, now: Date()))
     XCTAssertNotNil(engine.nextGattService(peer))
+    try disconnectAcrossBoundary(engine, peer: peer, version: version)
+    return peer
+  }
+
+  private func disconnectAcrossBoundary(_ engine: BarnardEngine, peer: UUID, version: UInt8) throws {
     var values = try XCTUnwrap(engine.peripheralReadValues[peer])
     values.rpid = Data(repeating: version, count: 17)
     values.rpidReadStartedAt = Date(timeIntervalSince1970: 1799)
     values.rpidReadCompletedAt = Date(timeIntervalSince1970: 1800)
     XCTAssertFalse(engine.resolveGattRpid(peer, values: values))
     engine.endGattAttempt(peer)
-    return peer
+  }
+
+  func testBoundaryRetryBypassesEachRefusalBackoffOnlyOnce() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = try crossBoundaryAfterMismatch(engine, version: 1)
+    let now = Date()
+    XCTAssertTrue(engine.canEnqueue(peer, eventInfoOnly: false, now: now))
+    XCTAssertFalse(engine.canEnqueue(peer, eventInfoOnly: false, now: now))
+
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+    try disconnectAcrossBoundary(engine, peer: peer, version: 1)
+    XCTAssertFalse(engine.canEnqueue(peer, eventInfoOnly: false, now: now))
+    XCTAssertTrue(engine.isResolutionBackedOff(peer, now: now.addingTimeInterval(299)))
+
+    XCTAssertFalse(engine.isResolutionBackedOff(peer, now: now.addingTimeInterval(301)))
+    _ = try crossBoundaryAfterMismatch(engine, version: 1, peer: peer)
+    XCTAssertTrue(engine.canEnqueue(peer, eventInfoOnly: false, now: Date()))
+    XCTAssertFalse(engine.canEnqueue(peer, eventInfoOnly: false, now: Date()))
   }
 
   func testMismatchThenBoundaryCrossingAllowsOneRetryAndKeepsBackoffOnTimeout() throws {
