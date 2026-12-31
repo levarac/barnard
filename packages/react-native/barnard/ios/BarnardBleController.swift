@@ -1302,6 +1302,10 @@ extension BarnardBleController: CBPeripheralDelegate {
 
 extension BarnardBleController: CBPeripheralManagerDelegate {
   func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
+    // CoreBluetooth clears its service database below poweredOff. At poweredOff it only pauses.
+    if peripheral.state.rawValue < CBManagerState.poweredOff.rawValue {
+      serviceRegistration = .idle
+    }
     resolvePendingPermissionCompletionsIfPossible()
     emitDebug(level: "info", name: "peripheral_state", data: ["state": peripheral.state.rawValue])
     if peripheral.state == .poweredOn, shouldStartAdvertiseWhenReady {
