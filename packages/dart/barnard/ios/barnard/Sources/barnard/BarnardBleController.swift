@@ -137,16 +137,26 @@ final class BarnardBleController: NSObject {
   }
 
   private func configure(_ args: [String: Any]) {
-    eninMode = (args["eninMode"] as? String) == "beaconSlot" ? .beaconSlot : .fixedLength
+    let mode: BarnardCrypto.EninMode = (args["eninMode"] as? String) == "beaconSlot" ? .beaconSlot : .fixedLength
     let requestedSeconds = (args["eninSeconds"] as? Int) ?? 300
-    eninSeconds = min(max(requestedSeconds, 12), 3600)
+    let seconds = min(max(requestedSeconds, 12), 3600)
 
     let chain = args["beaconChain"] as? [String: Any]
-    beaconChain = BarnardCrypto.BeaconChainConfig(
+    let config = BarnardCrypto.BeaconChainConfig(
       chainId: (chain?["chainId"] as? String) ?? "mainnet",
       genesisUnixSeconds: (chain?["genesisUnixSeconds"] as? Int) ?? 1_606_824_023,
       slotSeconds: (chain?["slotSeconds"] as? Int) ?? 12
     )
+
+    if self.eninMode != mode || self.eninSeconds != seconds
+      || beaconChain.chainId != config.chainId
+      || beaconChain.genesisUnixSeconds != config.genesisUnixSeconds
+      || beaconChain.slotSeconds != config.slotSeconds {
+      resetPeerDiscoveryState(reason: "configure")
+    }
+    self.eninMode = mode
+    self.eninSeconds = seconds
+    beaconChain = config
 
     if let eventCode = args["eventCode"] as? String,
       !eventCode.isEmpty,

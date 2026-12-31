@@ -147,6 +147,22 @@ final class BarnardEngineGattTests: XCTestCase {
     engine.stopScan()
   }
 
+  func testTimingChangeRetiresPendingReadAndBoundaryRetry() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.startScanInternal(state: .poweredOn) {}
+    let peer = UUID()
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: Date()))
+    var retries = 0
+    let retry = engine.boundaryRetry { retries += 1 }
+    engine.configure(eninSeconds: 300)
+    XCTAssertNotNil(engine.peripheralReadValues[peer])
+    engine.configure(eninSeconds: 600)
+    XCTAssertNil(engine.peripheralReadValues[peer])
+    retry.work.perform()
+    XCTAssertEqual(retries, 0)
+    engine.stopScan()
+  }
+
   func testBoundaryRetryDoesNotSurviveDiscoveryResetWhileScanning() {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     engine.startScanInternal(state: .poweredOn) {}

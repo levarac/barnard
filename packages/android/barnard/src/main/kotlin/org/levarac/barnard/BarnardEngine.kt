@@ -368,17 +368,23 @@ public class BarnardEngine(private val appContext: Context) {
         beaconChain: BarnardBeaconChain = BarnardBeaconChain.ethereumMainnet,
         eventCode: String? = null,
     ) {
-        synchronized(this) {
-            this.eninMode = eninMode.toInternal()
-            this.eninSeconds = eninSeconds.coerceIn(12L, 3600L)
-            this.beaconChain = beaconChain.toInternal()
+        val mode = eninMode.toInternal()
+        val seconds = eninSeconds.coerceIn(12L, 3600L)
+        val config = beaconChain.toInternal()
+        synchronized(gattCallback) {
+            if (this.eninMode != mode || this.eninSeconds != seconds || this.beaconChain != config) {
+                resetPeerDiscoveryState("configure")
+                synchronized(this) {
+                    this.eninMode = mode
+                    this.eninSeconds = seconds
+                    this.beaconChain = config
+                }
+            }
+            if (!eventCode.isNullOrEmpty() && eventCode != this.eventCode) {
+                joinEvent(eventCode)
+            }
+            knownPeers.clear()
         }
-
-        if (!eventCode.isNullOrEmpty() && eventCode != this.eventCode) {
-            joinEvent(eventCode)
-        }
-
-        knownPeers.clear()
         emitDebug("info", "configure", mapOf(
             "eninMode" to eninModeName(),
             "eninSeconds" to this.eninSeconds,
@@ -974,6 +980,7 @@ public class BarnardEngine(private val appContext: Context) {
     }
 
     private fun resetPeerDiscoveryState(reason: String): Unit = synchronized(gattCallback) {
+        cancelConnectWatchdog()
         mainHandler.removeCallbacksAndMessages(retryToken)
         connectQueue.clear()
         activeGatt?.close()

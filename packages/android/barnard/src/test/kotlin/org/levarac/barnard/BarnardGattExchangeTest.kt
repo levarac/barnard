@@ -134,6 +134,29 @@ internal class BarnardGattExchangeTest {
     }
 
     @Test
+    fun timingChangeRetiresActiveAndQueuedReads() {
+        val enqueue = controller.javaClass.getDeclaredMethod(
+            "enqueueConnect", BluetoothDevice::class.java, Boolean::class.javaPrimitiveType
+        ).apply { isAccessible = true }
+        enqueue.invoke(controller, device, false)
+        val active = field("activeGatt").get(controller) as BluetoothGatt
+        enqueue.invoke(controller, BluetoothAdapter.getDefaultAdapter().getRemoteDevice("02:00:00:00:00:02"), false)
+        val queue = field("connectQueue").get(controller) as Collection<*>
+        controller.configure(eninSeconds = 300)
+        assertSame(active, field("activeGatt").get(controller))
+        assertEquals(1, queue.size)
+
+        controller.configure(eninSeconds = 600)
+        assertTrue(Shadow.extract<ShadowBluetoothGatt>(active).isClosed)
+        assertNull(field("activeGatt").get(controller))
+        assertNull(field("connectWatchdog").get(controller))
+        assertTrue(queue.isEmpty())
+        assertTrue((field("peripheralReadValues").get(controller) as Map<*, *>).isEmpty())
+        callback.onServicesDiscovered(active, BluetoothGatt.GATT_SUCCESS)
+        assertTrue((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>).isEmpty())
+    }
+
+    @Test
     @Suppress("UNCHECKED_CAST")
     fun connectionFailureChargesEventInfoButExhaustionStillAllowsResolution() {
         val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget

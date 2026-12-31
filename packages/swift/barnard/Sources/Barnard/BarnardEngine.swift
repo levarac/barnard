@@ -649,9 +649,18 @@ public final class BarnardEngine: NSObject {
     beaconChain requestedBeaconChain: BarnardBeaconChain = .ethereumMainnet,
     eventCode: String? = nil
   ) {
-    self.eninMode = eninMode.internalMode
-    self.eninSeconds = min(max(requestedSeconds, 12), 3600)
-    beaconChain = requestedBeaconChain.internalConfig
+    let mode = eninMode.internalMode
+    let seconds = min(max(requestedSeconds, 12), 3600)
+    let config = requestedBeaconChain.internalConfig
+    if self.eninMode != mode || self.eninSeconds != seconds
+      || beaconChain.chainId != config.chainId
+      || beaconChain.genesisUnixSeconds != config.genesisUnixSeconds
+      || beaconChain.slotSeconds != config.slotSeconds {
+      resetPeerDiscoveryState(reason: "configure")
+    }
+    self.eninMode = mode
+    self.eninSeconds = seconds
+    beaconChain = config
 
     if let eventCode = eventCode, !eventCode.isEmpty, eventCode != rpid.eventCode {
       resetPeerDiscoveryState(reason: "configure_event")
