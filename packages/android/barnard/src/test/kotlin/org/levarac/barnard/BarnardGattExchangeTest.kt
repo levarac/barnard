@@ -333,6 +333,47 @@ internal class BarnardGattExchangeTest {
         assertNull((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
     }
 
+    private fun crossBoundaryAfterMismatch(version: Byte): Long {
+        val reads = beginServices(2, "eventCodeHashCharUuid", "rpidCharUuid", "displayIdCharUuid")
+        val until = field("resolutionBackoffUntilMs").get(controller) as Map<*, *>
+        val before = System.currentTimeMillis()
+        respond(reads.last(), byteArrayOf(1))
+        val deadline = until[device.address] as Long
+        assertTrue(deadline >= before + 300_000)
+        respond(reads.last(), BarnardCrypto.computeEventCodeHash("hall"))
+        respond(reads.last(), ByteArray(17) { version })
+        val attempts = field("peripheralReadValues").get(controller) as Map<*, *>
+        val pending = checkNotNull(attempts[device.address])
+        pending.javaClass.getDeclaredField("rpidReadStartedAtMs").apply { isAccessible = true }.set(pending, 1_799_000L)
+        pending.javaClass.getDeclaredField("rpidReadCompletedAtMs").apply { isAccessible = true }.set(pending, 1_800_000L)
+        respond(reads.last(), ByteArray(4))
+
+        field("isScanning").setBoolean(controller, true)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        assertNull(field("activeGatt").get(controller))
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(BarnardCrypto.rpidBoundaryRetryDelayMs, TimeUnit.MILLISECONDS)
+        return deadline
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun mismatchThenBoundaryCrossingAllowsOneRetryAndKeepsBackoffOnDisconnect() {
+        val deadline = crossBoundaryAfterMismatch(1)
+        val retry = field("activeGatt").get(controller) as BluetoothGatt?
+        assertEquals(device, retry?.device)
+        callback.onConnectionStateChange(checkNotNull(retry), BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        assertEquals(deadline, (field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun mismatchThenUnsupportedRpidAcrossBoundaryKeepsBackoff() {
+        val deadline = crossBoundaryAfterMismatch(2)
+        assertNull(field("activeGatt").get(controller))
+        assertEquals(deadline, (field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
+    }
+
     @Test
     @Config(shadows = [PendingGattRead::class])
     fun singleServiceMismatchKeepsRejectedBackoff() {

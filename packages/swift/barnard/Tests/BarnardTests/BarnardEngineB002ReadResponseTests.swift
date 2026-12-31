@@ -183,6 +183,46 @@ final class BarnardEngineGattTests: XCTestCase {
     XCTAssertFalse(engine.isResolutionBackedOff(peer, now: Date()))
   }
 
+  private func crossBoundaryAfterMismatch(_ engine: BarnardEngine, version: UInt8) throws -> UUID {
+    let peer = beginServices(engine, count: 2)
+    XCTAssertFalse(engine.shouldReadRpid(peer, afterB004: Data([1])))
+    XCTAssertFalse(engine.canEnqueue(peer, eventInfoOnly: false, now: Date()))
+    XCTAssertNotNil(engine.nextGattService(peer))
+    var values = try XCTUnwrap(engine.peripheralReadValues[peer])
+    values.rpid = Data(repeating: version, count: 17)
+    values.rpidReadStartedAt = Date(timeIntervalSince1970: 1799)
+    values.rpidReadCompletedAt = Date(timeIntervalSince1970: 1800)
+    XCTAssertFalse(engine.resolveGattRpid(peer, values: values))
+    engine.endGattAttempt(peer)
+    return peer
+  }
+
+  func testMismatchThenBoundaryCrossingAllowsOneRetryAndKeepsBackoffOnTimeout() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.startScanInternal(state: .poweredOn) {}
+    defer { engine.stopScan() }
+    let now = Date()
+    let peer = try crossBoundaryAfterMismatch(engine, version: 1)
+    let later = now.addingTimeInterval(0.25)
+    var accepted = false
+    let retry = engine.boundaryRetry {
+      accepted = engine.canEnqueue(peer, eventInfoOnly: false, now: later)
+        && engine.beginGattAttempt(peer, eventInfoOnly: false, now: later)
+    }
+    XCTAssertEqual(retry.delay, 0.25)
+    retry.work.perform()
+    XCTAssertTrue(accepted)
+    XCTAssertTrue(engine.resolveGattTimeout(peer, values: try XCTUnwrap(engine.peripheralReadValues[peer])))
+    XCTAssertFalse(engine.canEnqueue(peer, eventInfoOnly: false, now: now.addingTimeInterval(299)))
+  }
+
+  func testMismatchThenUnsupportedRpidAcrossBoundaryKeepsBackoff() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let now = Date()
+    let peer = try crossBoundaryAfterMismatch(engine, version: 2)
+    XCTAssertFalse(engine.canEnqueue(peer, eventInfoOnly: false, now: now.addingTimeInterval(299)))
+  }
+
   func testSingleServiceMismatchKeepsRejectedBackoff() {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     let peer = beginServices(engine, count: 1)
