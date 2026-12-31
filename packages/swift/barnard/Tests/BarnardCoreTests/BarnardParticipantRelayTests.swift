@@ -35,6 +35,29 @@ final class BarnardParticipantRelayTests: XCTestCase {
     if !relay.isServing { clock.now = (clock.now / 30_000 + 1) * 30_000; relay.advance(); clock.now += 15_001; relay.advance() }
   }
 
+  func bytes(_ hex: String) -> [UInt8] {
+    var out: [UInt8] = []; var it = hex.startIndex
+    while it < hex.endIndex { let next = hex.index(it, offsetBy: 2); out.append(UInt8(hex[it..<next], radix: 16)!); it = next }
+    return out
+  }
+
+  func testDelegatedLeaseEndsAfterLastCertificateEnin() throws {
+    let (relay, clock, enin, verifier, sink, _) = fixture()
+    var value = bytes(try XCTUnwrap(vectors("b005-envelope-v2")["v2_container"]))
+    value[1] = 0
+    verifier.result = .registryVerified(eventId: [1], validFromEnin: 6_000_000,
+      validThroughEnin: 6_000_012, relayExpiresAtEnin: 6_000_012)
+    enin.value = 6_000_010
+    XCTAssertEqual(relay.observe(container: value, peerHandle: [1]), .accepted)
+    finishContention(relay, clock)
+    XCTAssertTrue(relay.isServing)
+    enin.value = 6_000_011
+    relay.advance()
+    XCTAssertFalse(relay.isServing)
+    XCTAssertEqual(sink.stops, 1)
+    XCTAssertEqual(relay.observe(container: value, peerHandle: [1]), .rejected)
+  }
+
   func testHopDedupCopiesEnvelopeAndRetainsLowestHop() {
     let (relay, clock, _, _, sink, _) = fixture(); let envelope: [UInt8] = [1,2,3,4]
     XCTAssertEqual(relay.observe(container: container(1, envelope), peerHandle: [1]), .accepted)
@@ -218,11 +241,6 @@ final class BarnardParticipantRelayTests: XCTestCase {
     let hop = try vectors("relay-hop-dedup"), density = try vectors("density-decisions")
     XCTAssertEqual(hop["format_version"], "03"); XCTAssertEqual(hop["relay_lifetime_enins"], "12"); XCTAssertEqual(hop["handle_cap"], "32")
     XCTAssertEqual(density["k"], "3")
-    func bytes(_ hex: String) -> [UInt8] {
-      var out: [UInt8] = []; var it = hex.startIndex
-      while it < hex.endIndex { let next = hex.index(it, offsetBy: 2); out.append(UInt8(hex[it..<next], radix: 16)!); it = next }
-      return out
-    }
     let envelope = bytes(hop["envelope"]!)
     let zeroContainer = bytes(hop["hop_zero_container"]!), oneContainer = bytes(hop["hop_one_container"]!), twoContainer = bytes(hop["hop_two_container"]!)
     XCTAssertEqual(zeroContainer, container(0, envelope)); XCTAssertEqual(oneContainer, container(1, envelope)); XCTAssertEqual(twoContainer, container(2, envelope))

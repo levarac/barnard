@@ -388,6 +388,16 @@ object BarnardB005EnvelopeV2 {
         return readSchedulingFields(e, 74 + 33 * e[73].u)
     }
 
+    internal fun delegationWindow(container: ByteArray): ULongRange? {
+        if (validateStructure(container) != null) return null
+        val a = 4 + 74 + 33 * container[4 + 73].u
+        val offset = a + 25 + container[a + 24].u
+        val length = container[offset].u
+        if (length == 0) return null
+        val cert = parseCertificate(container.copyOfRange(offset + 1, offset + 1 + length)) ?: return null
+        return cert.eninStart..cert.eninEnd
+    }
+
     internal fun radioEnin(container: ByteArray, receivedAtUnixSeconds: Long, receiverEnin: () -> Long): Long? {
         if (receivedAtUnixSeconds < 0 || validateStructure(container) != null) return null
         val a = 4 + 74 + 33 * container[4 + 73].u

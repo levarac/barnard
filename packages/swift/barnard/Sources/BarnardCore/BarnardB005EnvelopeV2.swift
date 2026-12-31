@@ -335,6 +335,14 @@ public enum BarnardB005EnvelopeV2 {
     return nil
   }
 
+  static func delegationWindow(container: [UInt8]) -> ClosedRange<UInt64>? {
+    guard validateStructure(container: container) == nil else { return nil }
+    let offset = certificateLengthIndex(container, 4 + 74 + 33 * Int(container[4 + 73]))
+    let length = Int(container[offset])
+    guard length > 0, let cert = parseCertificate(Array(container[(offset + 1)...(offset + length)])) else { return nil }
+    return cert.eninStart...cert.eninEnd
+  }
+
   private static func certificateLengthIndex(_ envelope: [UInt8], _ a: Int) -> Int {
     a + 25 + Int(envelope[a + 24])
   }

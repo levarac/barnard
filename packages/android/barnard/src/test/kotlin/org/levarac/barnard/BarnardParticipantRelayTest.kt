@@ -14,6 +14,22 @@ class BarnardParticipantRelayTest {
     private fun fixture(): F { val c=Clock(); val e=Enin(); val v=Verify(); val s=Sink(); val j=Joined(); return F(BarnardParticipantRelay(c,e,v,s,j,byteArrayOf(7,8,9)),c,e,v,s,j) }
     private fun container(hop:Int, vararg envelope:Int):ByteArray { val e=envelope.map(Int::toByte).toByteArray(); return byteArrayOf(3,hop.toByte(),0,e.size.toByte())+e }
     private fun finish(f:F) { f.relay.advance(); f.clock.now += 15_001; f.relay.advance(); if(!f.relay.isServing){f.clock.now=(f.clock.now/30_000+1)*30_000;f.relay.advance();f.clock.now+=15_001;f.relay.advance()} }
+    @Test fun delegatedLeaseEndsAfterLastCertificateEnin() {
+        val f = fixture()
+        val value = hexBytes(load("b005-envelope-v2").getValue("v2_container"))
+        value[1] = 0
+        f.verify.result = BarnardRelayVerification.RegistryVerified(byteArrayOf(1), 6_000_000, 6_000_012, 6_000_012)
+        f.enin.value = 6_000_010
+        assertEquals(BarnardRelayObservationResult.ACCEPTED, f.relay.observe(value, byteArrayOf(1)))
+        finish(f)
+        assertTrue(f.relay.isServing)
+        f.enin.value = 6_000_011
+        f.relay.advance()
+        assertFalse(f.relay.isServing)
+        assertEquals(1, f.sink.stops)
+        assertEquals(BarnardRelayObservationResult.REJECTED, f.relay.observe(value, byteArrayOf(1)))
+    }
+
     @Test fun hopDedupAndByteExactCopy() { val f=fixture(); assertEquals(BarnardRelayObservationResult.ACCEPTED,f.relay.observe(container(1,1,2,3,4),byteArrayOf(1))); assertEquals(BarnardRelayObservationResult.DUPLICATE,f.relay.observe(container(0,1,2,3,4),byteArrayOf(2))); finish(f); assertContentEquals(container(1,1,2,3,4),f.sink.served.last()) }
     @Test fun hopTwoAndRegistryGate() { val f=fixture(); assertEquals(BarnardRelayObservationResult.ACCEPTED,f.relay.observe(container(2,1),byteArrayOf(1))); finish(f); assertTrue(f.sink.served.isEmpty()); f.verify.result=BarnardRelayVerification.RadioSelfVerified; assertEquals(BarnardRelayObservationResult.REJECTED,f.relay.observe(container(0,2),byteArrayOf(2))) }
     @Test fun selectionPinExpires() { val f=fixture(); f.relay.observe(container(1,1),byteArrayOf(1)); f.relay.observe(container(0,2),byteArrayOf(2)); finish(f); assertEquals(2,f.sink.served.last()[1].toInt()); f.clock.now=300_001; f.relay.advance(); f.clock.now+=15_001; f.relay.advance(); assertEquals(1,f.sink.served.last()[1].toInt()) }
