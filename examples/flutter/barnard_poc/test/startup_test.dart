@@ -104,4 +104,20 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  for (final role in ["Scan", "Advertise"]) {
+    testWidgets("starts $role when only that role is available", (tester) async {
+      permission = Completer<Map<String, Object?>>();
+      permission.complete({"canScan": role == "Scan", "canAdvertise": role == "Advertise"});
+      await tester.pumpWidget(const MyApp());
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(barnardControlMenuButtonKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Start $role only"));
+      await tester.pumpAndSettle();
+      expect(calls, contains("start$role"));
+      expect(calls, isNot(contains("startAuto")));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 }

@@ -331,7 +331,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     setState(() => _permissionStatus = status);
   }
 
-  Future<bool> _ensurePermissionsForStart(BarnardBleClient client) async {
+  Future<bool> _ensurePermissionsForStart(
+    BarnardBleClient client,
+    bool Function(BarnardPermissionStatus?) canStart,
+  ) async {
     BarnardPermissionStatus status = await client.getPermissionStatus();
     if (mounted) setState(() => _permissionStatus = status);
 
@@ -352,7 +355,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       }
     }
 
-    if (!canStartBleFromStatus(status)) {
+    if (!canStart(status)) {
       _showMessage("BLE Scan / Advertise is not available on this device");
       return false;
     }
@@ -478,7 +481,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     if (_state.isScanning) {
       await c.stopScan();
     } else {
-      if (!await _ensurePermissionsForStart(c)) return;
+      if (!await _ensurePermissionsForStart(c, canStartScanFromStatus)) return;
       await _ensureEventJoined(c);
       await c.startScan(const ScanConfig(allowDuplicates: true));
     }
@@ -488,7 +491,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     if (_state.isAdvertising) {
       await c.stopAdvertise();
     } else {
-      if (!await _ensurePermissionsForStart(c)) return;
+      if (!await _ensurePermissionsForStart(c, canStartAdvertiseFromStatus)) {
+        return;
+      }
       await _ensureEventJoined(c);
       await c.startAdvertise(const AdvertiseConfig());
     }
@@ -498,7 +503,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     if (_state.isScanning || _state.isAdvertising) {
       await c.stopAuto();
     } else {
-      if (!await _ensurePermissionsForStart(c)) return;
+      if (!await _ensurePermissionsForStart(c, canStartBleFromStatus)) return;
       await _ensureEventJoined(c);
       await c.startAuto(const AutoConfig());
     }
