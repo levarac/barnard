@@ -34,7 +34,7 @@ class _LogFile extends Fake implements File {
   }
 }
 
-class _LogIO extends IOOverrides {
+final class _LogIO extends IOOverrides {
   _LogIO([this.failureMode]);
   final FileMode? failureMode;
 
@@ -87,7 +87,11 @@ void main() {
     expect(calls, contains("getPermissionStatus"));
     await tester.pumpWidget(const SizedBox.shrink());
     permission.complete({});
-    await tester.pump();
+    // Closing the event streams alternates between the real and the test event loop.
+    for (var i = 0; i < 10; i++) {
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    }
     expect(tester.takeException(), isNull);
     expect(calls.where((call) => call == "dispose"), hasLength(1));
   });
@@ -107,8 +111,17 @@ void main() {
 
   for (final role in ["Scan", "Advertise"]) {
     testWidgets("starts $role when only that role is available", (tester) async {
+      // The test font is wider than the real one and would overflow the menu.
+      tester.platformDispatcher.textScaleFactorTestValue = 0.5;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       permission = Completer<Map<String, Object?>>();
-      permission.complete({"canScan": role == "Scan", "canAdvertise": role == "Advertise"});
+      permission.complete({
+        "canScan": role == "Scan",
+        "canAdvertise": role == "Advertise",
+        "permissions": <String, Object?>{},
+        "requiredPermissions": <String>[],
+        "missingPermissions": <String>[],
+      });
       await tester.pumpWidget(const MyApp());
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(barnardControlMenuButtonKey));
