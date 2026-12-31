@@ -118,8 +118,11 @@ final class BarnardEventInfoTests: XCTestCase {
     XCTAssertFalse(budget.canStart(peer, now: 31))
     XCTAssertTrue(budget.beginAttempt(peer, now: 32))
     budget.endConnection(peer, now: 34)
-    XCTAssertFalse(budget.canConnect(peer, now: 65))
+    XCTAssertTrue(budget.canConnect(peer, now: 65))
+    XCTAssertFalse(budget.retryDue(peer, now: 65))
+    XCTAssertFalse(budget.beginAttempt(peer, now: 65))
     XCTAssertTrue(budget.canConnect(peer, now: 300))
+    XCTAssertTrue(budget.beginAttempt(peer, now: 300))
   }
 
   func testRetryBudgetAllowsOnlyTwoTransportAttemptsWithThirtySecondBackoff() {

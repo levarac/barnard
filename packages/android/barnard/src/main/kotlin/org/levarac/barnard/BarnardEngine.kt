@@ -270,7 +270,6 @@ public class BarnardEngine(private val appContext: Context) {
         var rpidReadCompletedAtMs: Long? = null,
         var waitingForDisplayId: Boolean = false,
         var waitingForEventInfo: Boolean = false,
-        var connected: Boolean = false,
         var eventInfoAttempt: Boolean = true,
         var eventInfoOnly: Boolean = false,
         var detectedDisplayId: ByteArray? = null
@@ -1666,9 +1665,7 @@ public class BarnardEngine(private val appContext: Context) {
             emitConstraint("permission_denied", "Missing BLUETOOTH_CONNECT permission", requiredAction = "grant_permission")
             return
         }
-        if (!eventInfoRetryBudget.canConnect(key, nowMs) ||
-            (request.eventInfoOnly && !eventInfoRetryBudget.retryDue(key, nowMs))
-        ) {
+        if (!eventInfoRetryBudget.canConnect(key, nowMs, request.eventInfoOnly)) {
             pumpConnectQueue()
             return
         }
@@ -1759,8 +1756,8 @@ public class BarnardEngine(private val appContext: Context) {
     // MARK: - GATT Exchange Logic (Central, v2 flow)
 
     private fun endGattAttempt(address: String) {
-        val values = peripheralReadValues.remove(address) ?: return
-        eventInfoRetryBudget.endConnection(address, System.currentTimeMillis(), values.connected)
+        peripheralReadValues.remove(address) ?: return
+        eventInfoRetryBudget.endConnection(address, System.currentTimeMillis())
     }
 
     @SuppressLint("MissingPermission")
@@ -1857,7 +1854,6 @@ public class BarnardEngine(private val appContext: Context) {
                 return
             }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                peripheralReadValues[gatt.device.address]?.connected = true
                 emitDebug("trace", "connected", mapOf("address" to gatt.device.address))
                 if (!gatt.discoverServices()) {
                     markGattResolutionFailed(gatt.device.address, "service_discovery_failed", recoverable = true)

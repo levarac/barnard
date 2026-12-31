@@ -233,7 +233,6 @@ public class BarnardEventInfoRetryBudget {
     private val semanticUnavailable = mutableSetOf<String>()
     private var startedAtMs: Long? = null
     private val pending = mutableSetOf<String>()
-    private val failedConnections = mutableSetOf<String>()
 
     @Synchronized
     public fun canStart(peer: String, nowMs: Long): Boolean {
@@ -245,7 +244,6 @@ public class BarnardEventInfoRetryBudget {
     @Synchronized
     internal fun beginAttempt(peer: String, nowMs: Long): Boolean {
         if (!canStart(peer, nowMs)) return false
-        failedConnections.remove(peer)
         pending.add(peer)
         return true
     }
@@ -254,17 +252,13 @@ public class BarnardEventInfoRetryBudget {
     internal fun retryDue(peer: String, nowMs: Long): Boolean =
         canStart(peer, nowMs) && peer in retryAfterMs
 
-    @Synchronized
-    internal fun canConnect(peer: String, nowMs: Long): Boolean {
-        prune(nowMs)
-        return peer !in failedConnections || canStart(peer, nowMs)
-    }
+    internal fun canConnect(peer: String, nowMs: Long, eventInfoOnly: Boolean = false): Boolean =
+        !eventInfoOnly || retryDue(peer, nowMs)
 
     @Synchronized
-    internal fun endConnection(peer: String, nowMs: Long, connected: Boolean = false) {
+    internal fun endConnection(peer: String, nowMs: Long) {
         prune(nowMs)
         if (!pending.remove(peer)) return
-        if (!connected) failedConnections.add(peer)
         recordRecoverableFailure(peer, nowMs)
     }
 
@@ -297,7 +291,6 @@ public class BarnardEventInfoRetryBudget {
     @Synchronized
     public fun clear(peer: String) {
         pending.remove(peer)
-        failedConnections.remove(peer)
         attempts.remove(peer)
         retryAfterMs.remove(peer)
         semanticUnavailable.remove(peer)
@@ -308,7 +301,6 @@ public class BarnardEventInfoRetryBudget {
 
     @Synchronized
     internal fun reset(nowMs: Long?) {
-        failedConnections.clear()
         pending.clear()
         attempts.clear()
         retryAfterMs.clear()

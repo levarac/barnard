@@ -29,8 +29,11 @@ class BarnardEventInfoTest {
         assertEquals(false, budget.canStart("peer", 31_999L))
         assertEquals(true, budget.beginAttempt("peer", 32_000L))
         budget.endConnection("peer", 34_000L)
-        assertEquals(false, budget.canConnect("peer", 65_000L))
+        assertEquals(true, budget.canConnect("peer", 65_000L))
+        assertEquals(false, budget.retryDue("peer", 65_000L))
+        assertEquals(false, budget.beginAttempt("peer", 65_000L))
         assertEquals(true, budget.canConnect("peer", 300_000L))
+        assertEquals(true, budget.beginAttempt("peer", 300_000L))
     }
 
     @Test

@@ -240,7 +240,6 @@ public final class BarnardEventInfoRetryBudget {
   private var semanticUnavailable: Set<UUID> = []
   private var startedAt: TimeInterval?
   private var pending: Set<UUID> = []
-  private var failedConnections: Set<UUID> = []
 
   public init() {}
   public func canStart(_ peer: UUID, now: TimeInterval) -> Bool {
@@ -257,7 +256,6 @@ public final class BarnardEventInfoRetryBudget {
     synchronized {
       prune(now: now)
       guard eligible(peer, now: now) else { return false }
-      failedConnections.remove(peer)
       pending.insert(peer)
       return true
     }
@@ -269,17 +267,13 @@ public final class BarnardEventInfoRetryBudget {
     }
   }
 
-  func canConnect(_ peer: UUID, now: TimeInterval) -> Bool {
-    synchronized {
-      prune(now: now)
-      return !failedConnections.contains(peer) || eligible(peer, now: now)
-    }
+  func canConnect(_ peer: UUID, now: TimeInterval, eventInfoOnly: Bool = false) -> Bool {
+    !eventInfoOnly || retryDue(peer, now: now)
   }
-  func endConnection(_ peer: UUID, now: TimeInterval, connected: Bool = false) {
+  func endConnection(_ peer: UUID, now: TimeInterval) {
     synchronized {
       prune(now: now)
       guard pending.remove(peer) != nil else { return }
-      if !connected { failedConnections.insert(peer) }
       attempts[peer, default: 0] += 1
       retryAfter[peer] = now + 30
     }
@@ -319,7 +313,6 @@ public final class BarnardEventInfoRetryBudget {
   func reset(startingAt now: TimeInterval?) {
     synchronized {
       pending.removeAll()
-      failedConnections.removeAll()
       attempts.removeAll()
       retryAfter.removeAll()
       semanticUnavailable.removeAll()
@@ -333,7 +326,6 @@ public final class BarnardEventInfoRetryBudget {
   }
   private func remove(_ peer: UUID) {
     pending.remove(peer)
-    failedConnections.remove(peer)
     attempts.removeValue(forKey: peer)
     retryAfter.removeValue(forKey: peer)
     semanticUnavailable.remove(peer)
@@ -343,7 +335,6 @@ public final class BarnardEventInfoRetryBudget {
     guard now - start >= 300 else { return }
     startedAt = start + floor((now - start) / 300) * 300
     pending.removeAll()
-    failedConnections.removeAll()
     attempts.removeAll()
     retryAfter.removeAll()
     semanticUnavailable.removeAll()

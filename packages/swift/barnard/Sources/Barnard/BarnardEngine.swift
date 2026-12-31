@@ -430,7 +430,6 @@ public final class BarnardEngine: NSObject {
     var detectedDisplayId: Data?
     var waitingForDisplayId = false
     var waitingForEventInfo = false
-    var connected = false
     var eventInfoAttempt = false
     var eventInfoOnly = false
   }
@@ -1336,8 +1335,7 @@ public final class BarnardEngine: NSObject {
     guard let manager = centralManager else { return }
 
     connectQueue.removeFirst()
-    guard eventInfoRetryBudget.canConnect(nextId, now: now.timeIntervalSince1970),
-          !next.eventInfoOnly || eventInfoRetryBudget.retryDue(nextId, now: now.timeIntervalSince1970) else {
+    guard eventInfoRetryBudget.canConnect(nextId, now: now.timeIntervalSince1970, eventInfoOnly: next.eventInfoOnly) else {
       pumpConnectQueue()
       return
     }
@@ -1621,8 +1619,8 @@ public final class BarnardEngine: NSObject {
   }
 
   private func endGattAttempt(_ id: UUID) {
-    guard let values = peripheralReadValues.removeValue(forKey: id) else { return }
-    eventInfoRetryBudget.endConnection(id, now: Date().timeIntervalSince1970, connected: values.connected)
+    guard peripheralReadValues.removeValue(forKey: id) != nil else { return }
+    eventInfoRetryBudget.endConnection(id, now: Date().timeIntervalSince1970)
   }
 
   private func finishConnection(_ peripheral: CBPeripheral) {
@@ -2042,7 +2040,6 @@ extension BarnardEngine: CBCentralManagerDelegate {
       return
     }
     emitDebug(level: "trace", name: "connected", data: ["id": peripheral.identifier.uuidString])
-    peripheralReadValues[peripheral.identifier]?.connected = true
     peripheral.discoverServices([discoveryServiceUUID])
   }
 
