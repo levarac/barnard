@@ -83,7 +83,7 @@ final class BarnardBleController: NSObject {
   // the queue.
   private let connectTimeoutSeconds: TimeInterval = 8
   private var connectWatchdog: DispatchWorkItem?
-  private var connectCooldownWorkItem: DispatchWorkItem?
+  private var connectCooldown: (deadline: DispatchTime, work: DispatchWorkItem)?
 
   private var peripheralCharacteristics: [UUID: [CBUUID: CBCharacteristic]] = [:]
   private var peripheralReadValues: [UUID: PeripheralGattValues] = [:]
@@ -671,19 +671,21 @@ final class BarnardBleController: NSObject {
   }
 
   private func scheduleConnectQueuePump(after delay: TimeInterval) {
-    guard connectCooldownWorkItem == nil else { return }
+    let deadline = DispatchTime.now() + delay
+    if let pending = connectCooldown, pending.deadline <= deadline { return }
+    cancelConnectCooldownWorkItem()
     let work = DispatchWorkItem { [weak self] in
       guard let self = self else { return }
-      self.connectCooldownWorkItem = nil
+      self.connectCooldown = nil
       self.pumpConnectQueue()
     }
-    connectCooldownWorkItem = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    connectCooldown = (deadline, work)
+    DispatchQueue.main.asyncAfter(deadline: deadline, execute: work)
   }
 
   private func cancelConnectCooldownWorkItem() {
-    connectCooldownWorkItem?.cancel()
-    connectCooldownWorkItem = nil
+    connectCooldown?.work.cancel()
+    connectCooldown = nil
   }
 
   private func isResolutionBackedOff(_ id: UUID, now: Date) -> Bool {
