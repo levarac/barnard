@@ -93,10 +93,11 @@ keys byte for byte before claiming continuity.
 | `AccountSecret` for the persona | `deriveOwnerKeyPair` reproduces the original `ownerPublicKey` across events. |
 | `DeviceSecret` for the device | For each original `EventCode`, `signingPublicKey` reproduces that event's `eventSigningPublicKey`. The same inputs also reproduce its TEK. |
 
-The host manages `AccountSecret` separately. Restore `DeviceSecret` before
-initializing either component so the engine and identity read the same
-seed from one protected store. If the store is locked, wait for access
-before deciding that a seed is missing.
+The host manages `AccountSecret` separately. Do not construct the engine
+or the identity while the store is locked. If a read returns no seed,
+the SDK generates and writes a new one. Unlock the store and restore
+`DeviceSecret` before constructing either component so both read the
+same seed.
 
 - In Swift, pass the same `BarnardCoreKeyStorage` instance to
   `BarnardEngine(keyStorage:)` and `BarnardIdentity(keyStorage:)` for
