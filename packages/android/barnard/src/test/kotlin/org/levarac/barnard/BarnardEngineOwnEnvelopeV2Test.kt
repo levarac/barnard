@@ -336,8 +336,12 @@ class BarnardEngineOwnEnvelopeV2Test {
     fun aSuppliedContainerKeepsTheRelayFromElectingAtAll() {
         val engine = newEngine()
         val clock = Clock()
+        var observations = 0
         engine.configureParticipantRelay(
-            verifier = RegistryVerifier(),
+            verifier = BarnardRelayVerifier { envelope, enin ->
+                observations++
+                RegistryVerifier().verify(envelope, enin)
+            },
             joinedEventProvider = BarnardRelayJoinedEventProvider { null },
             randomnessSeedMaterial = byteArrayOf(7, 8, 9),
             clock = clock,
@@ -345,12 +349,14 @@ class BarnardEngineOwnEnvelopeV2Test {
         )
         engine.configureOwnEventInfoEnvelopeV2(vectorContainer())
 
-        engine.processEventInfoValue(
+        fun receive() = engine.processEventInfoValue(
             address = "AA:BB:CC:DD:EE:FF",
             value = vectorContainer(),
             b004EventCodeHash = ByteArray(0),
             currentEnin = vectorEnin,
         )
+        receive()
+        assertEquals(0, observations)
         engine.advanceParticipantRelay()
         clock.now += 15_001
         engine.advanceParticipantRelay()
@@ -358,6 +364,10 @@ class BarnardEngineOwnEnvelopeV2Test {
 
         assertFalse("an own value must not observe or elect", engine.isRelayServing)
         assertNull(engine.relayContainerForServing())
+
+        engine.configureOwnEventInfoEnvelopeV2(null)
+        receive()
+        assertEquals(1, observations)
     }
 
     // --- 5. A peer running the #186 receive path verifies what we serve ---
