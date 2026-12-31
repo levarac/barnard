@@ -212,8 +212,8 @@ signature checks in steps 6 and 7 succeed.
   signs that interval. The authority signs ENIN bounds in `DelegationCertV1`
   without specifying the interval.
 
-The iOS authority-direct radio read uses the envelope interval. The iOS relay path
-and Android radio read still use the receiver's clock for authority-direct envelopes
+Authority-direct radio reads use the envelope interval. The iOS and Android relay
+paths still use the receiver's clock for authority-direct envelopes
 ([issue #236](https://github.com/levarac/barnard/issues/236)). The wire format and
 verifier inputs are unchanged.
 

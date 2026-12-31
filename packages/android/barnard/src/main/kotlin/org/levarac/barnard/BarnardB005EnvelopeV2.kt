@@ -388,6 +388,13 @@ object BarnardB005EnvelopeV2 {
         return readSchedulingFields(e, 74 + 33 * e[73].u)
     }
 
+    internal fun radioEnin(container: ByteArray, receivedAtUnixSeconds: Long, receiverEnin: () -> Long): Long? {
+        if (receivedAtUnixSeconds < 0 || validateStructure(container) != null) return null
+        val a = 4 + 74 + 33 * container[4 + 73].u
+        val certLength = container[a + 25 + container[a + 24].u].u
+        return if (certLength == 0) receivedAtUnixSeconds / read16(container, a + 1) else receiverEnin()
+    }
+
     /**
      * The value at spec 122's offset `A+15`, which that table names `maxRelayHops` and pins to
      * `0x02` for `envelopeVersion 0x01`. Spec 134 requires the same value and describes a relayer

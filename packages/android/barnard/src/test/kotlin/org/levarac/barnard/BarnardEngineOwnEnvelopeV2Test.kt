@@ -291,7 +291,7 @@ class BarnardEngineOwnEnvelopeV2Test {
             address = "AA:BB:CC:DD:EE:FF",
             value = vectorContainer(),
             b004EventCodeHash = ByteArray(0),
-            currentEnin = vectorEnin,
+            receivedAtUnixSeconds = vectorEnin * 300,
         )
         // Run the epoch decision, then let the <=15 s contention delay elapse.
         engine.advanceParticipantRelay()
@@ -353,7 +353,7 @@ class BarnardEngineOwnEnvelopeV2Test {
             address = "AA:BB:CC:DD:EE:FF",
             value = vectorContainer(),
             b004EventCodeHash = ByteArray(0),
-            currentEnin = vectorEnin,
+            receivedAtUnixSeconds = vectorEnin * 300,
         )
         receive()
         assertEquals(0, observations)
@@ -386,7 +386,7 @@ class BarnardEngineOwnEnvelopeV2Test {
             address = "AA:BB:CC:DD:EE:01",
             value = served!!,
             b004EventCodeHash = ByteArray(0),
-            currentEnin = vectorEnin,
+            receivedAtUnixSeconds = vectorEnin * 300,
         )
         shadowOf(Looper.getMainLooper()).idle()
 
