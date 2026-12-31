@@ -31,6 +31,7 @@ final class LabRunnerTests: XCTestCase {
     reporter.emitJson(["type": "test"])
     XCTAssertEqual(try String(contentsOf: file), "{\"type\":\"test\"}\n")
     XCTAssertThrowsError(try LabReporter(logPath: file.appendingPathComponent("child").path))
+    XCTAssertNoThrow(try LabReporter(logPath: "/dev/null"))
   }
 
   func testHelpAndInvalidArgumentsLeaveLogIntact() throws {

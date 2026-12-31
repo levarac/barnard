@@ -27,7 +27,10 @@ final class LabReporter {
       try Data().write(to: url, options: .withoutOverwriting)
     }
     let handle = try FileHandle(forWritingTo: url)
-    try handle.truncate(atOffset: 0)
+    // Pipes and devices such as /dev/stdout cannot be truncated.
+    if try manager.attributesOfItem(atPath: url.resolvingSymlinksInPath().path)[.type] as? FileAttributeType == .typeRegular {
+      try handle.truncate(atOffset: 0)
+    }
     logHandle = handle
   }
 
