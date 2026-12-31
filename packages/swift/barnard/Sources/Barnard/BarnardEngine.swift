@@ -1213,6 +1213,13 @@ public final class BarnardEngine: NSObject {
 
   // MARK: - Advertise Control
 
+  func waitForAdvertisePower(_ state: CBManagerState) {
+    shouldStartAdvertiseWhenReady = true
+    emitDebug(level: "info", name: "advertise_waiting_for_powered_on", data: [
+      "state": state.rawValue,
+    ])
+  }
+
   private func startAdvertiseInternal() {
     let manager = ensurePeripheralManager()
     if isAdvertising {
@@ -1222,10 +1229,7 @@ public final class BarnardEngine: NSObject {
     }
     guard manager.state == .poweredOn else {
       if manager.state == .unknown || manager.state == .resetting {
-        shouldStartAdvertiseWhenReady = true
-        emitDebug(level: "info", name: "advertise_waiting_for_powered_on", data: [
-          "state": manager.state.rawValue,
-        ])
+        waitForAdvertisePower(manager.state)
       } else {
         shouldStartAdvertiseWhenReady = false
         emitConstraint(code: "bluetooth_not_ready", message: "PeripheralManager state=\(manager.state.rawValue)")
@@ -2376,10 +2380,16 @@ extension BarnardEngine: CBPeripheralManagerDelegate {
     updateGattServiceState(peripheral.state)
     resolvePendingPermissionCompletionsIfPossible()
     emitDebug(level: "info", name: "peripheral_state", data: ["state": peripheral.state.rawValue])
-    if peripheral.state == .poweredOn, shouldStartAdvertiseWhenReady {
-      startAdvertiseInternal()
-    } else if peripheral.state != .poweredOn, isAdvertising {
+    updateAdvertiseState(peripheral.state, start: startAdvertiseInternal)
+  }
+
+  func updateAdvertiseState(_ state: CBManagerState, start: () -> Void) {
+    if state == .poweredOn, shouldStartAdvertiseWhenReady {
+      start()
+    } else if state != .poweredOn, isAdvertising {
       stopAdvertiseInternal()
+    } else if shouldStartAdvertiseWhenReady, state != .unknown, state != .resetting {
+      emitConstraint(code: "bluetooth_not_ready", message: "PeripheralManager state=\(state.rawValue)")
     }
   }
 

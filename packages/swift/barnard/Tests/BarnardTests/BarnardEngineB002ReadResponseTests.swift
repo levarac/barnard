@@ -449,6 +449,35 @@ final class BarnardEngineGattTests: XCTestCase {
     XCTAssertEqual(detections.count, 1)
   }
 
+  func testPendingAdvertiseReportsSettledConstraintsAndStartsWhenReady() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    var codes: [String] = []
+    engine.onEvent = { if case .constraint(let event) = $0 { codes.append(event.code) } }
+    var starts = 0
+    func update(_ state: CBManagerState) {
+      engine.updateAdvertiseState(state) { starts += 1 }
+    }
+    update(.poweredOff)
+    engine.waitForAdvertisePower(.unknown)
+    update(.unknown)
+    update(.resetting)
+    XCTAssertTrue(codes.isEmpty)
+    for state in [CBManagerState.poweredOff, .unauthorized, .unsupported] {
+      codes.removeAll()
+      update(state)
+      XCTAssertEqual(codes, ["bluetooth_not_ready"])
+      XCTAssertEqual(starts, 0)
+    }
+    update(.poweredOn)
+    XCTAssertEqual(starts, 1)
+    engine.stopAdvertise()
+    codes.removeAll()
+    update(.poweredOff)
+    update(.poweredOn)
+    XCTAssertTrue(codes.isEmpty)
+    XCTAssertEqual(starts, 1)
+  }
+
   func testRegistrationRetriesAfterFailureAndResetButNotPowerOff() throws {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     var added: [CBMutableService] = []

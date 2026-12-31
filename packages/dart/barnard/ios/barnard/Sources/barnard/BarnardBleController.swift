@@ -1458,6 +1458,8 @@ extension BarnardBleController: CBPeripheralManagerDelegate {
       startAdvertise()
     } else if peripheral.state != .poweredOn, isAdvertising {
       stopAdvertise()
+    } else if shouldStartAdvertiseWhenReady, peripheral.state != .unknown, peripheral.state != .resetting {
+      emitConstraint(code: "bluetooth_not_ready", message: "PeripheralManager state=\(peripheral.state.rawValue)")
     }
   }
 
