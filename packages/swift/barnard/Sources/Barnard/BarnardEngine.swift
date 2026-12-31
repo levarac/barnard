@@ -344,6 +344,7 @@ public final class BarnardEngine: NSObject {
 
   private var isScanning = false
   private var isAdvertising = false
+  private var gattReadGate = BarnardGattReadGate()
   private var eventInfoServePolicy = BarnardEventInfoServePolicy()
   private var eventInfoDisplayName: String?
   private final class EventInfoSnapshot {
@@ -1050,8 +1051,11 @@ public final class BarnardEngine: NSObject {
     stopScanInternal()
   }
 
+  /// Starts Advertise and resumes Peripheral GATT responses if `stopAuto()`
+  /// suspended them.
   public func startAdvertise(formatVersion: Int = 1) {
     self.formatVersion = acceptFormatVersion(formatVersion)
+    setGattReadServiceServing(true)
     startAdvertiseInternal()
   }
 
@@ -1059,6 +1063,7 @@ public final class BarnardEngine: NSObject {
     stopAdvertiseInternal()
   }
 
+  /// Starts Scan and Advertise and resumes Peripheral GATT responses.
   @discardableResult
   public func startAuto(
     scanAllowDuplicates: Bool = true,
@@ -1066,6 +1071,7 @@ public final class BarnardEngine: NSObject {
   ) -> (scanningStarted: Bool, advertisingStarted: Bool) {
     allowDuplicates = scanAllowDuplicates
     formatVersion = acceptFormatVersion(advertiseFormatVersion)
+    setGattReadServiceServing(true)
 
     let wasScanning = isScanning
     let wasAdvertising = isAdvertising
@@ -1077,15 +1083,22 @@ public final class BarnardEngine: NSObject {
     )
   }
 
+  /// Stops Scan and Advertise and synchronously rejects Peripheral GATT reads.
+  /// The joined event and configured event-info value are retained.
   public func stopAuto() {
+    setGattReadServiceServing(false)
     stopScanInternal()
     stopAdvertiseInternal()
+    // A host callback emitted while stopping may synchronously request another
+    // start. Stop remains the final transition for this call.
+    setGattReadServiceServing(false)
   }
 
   public func dispose() {
+    setGattReadServiceServing(false)
     stopScanInternal()
     stopAdvertiseInternal()
-    eventInfoSnapshots.removeAll()
+    setGattReadServiceServing(false)
   }
 
   private func setJoinedEvent(_ code: String) {
@@ -1120,6 +1133,18 @@ public final class BarnardEngine: NSObject {
     rebuildGattServiceIfNeeded()
     emitState(reasonCode: "leave_event")
     emitDebug(level: "info", name: "leave_event", data: nil)
+  }
+
+  /// Applies the Peripheral response transition shared by Auto and explicit
+  /// Advertise starts. Kept separate from manager startup so tests can verify
+  /// the state change without creating CoreBluetooth managers.
+  internal func setGattReadServiceServing(_ serving: Bool) {
+    if serving {
+      gattReadGate.resume()
+    } else {
+      gattReadGate.suspend()
+      eventInfoSnapshots.removeAll()
+    }
   }
 
   // MARK: - Lifecycle
@@ -2109,25 +2134,6 @@ public final class BarnardEngine: NSObject {
   }
 
   private func respondRead(
-    _ peripheral: CBPeripheralManager,
-    request: CBATTRequest,
-    value: Data,
-    debugName: String,
-    debugData: [String: Any] = [:]
-  ) {
-    respondRead(
-      offset: request.offset,
-      value: value,
-      debugName: debugName,
-      debugData: debugData,
-      respond: { value, result in
-        if let value { request.value = value }
-        peripheral.respond(to: request, withResult: result)
-      }
-    )
-  }
-
-  private func respondRead(
     offset: Int,
     value: Data,
     debugName: String,
@@ -2156,12 +2162,22 @@ public final class BarnardEngine: NSObject {
   // clock also lets tests advance time across a rotation during that operation.
   internal func processB002Read(
     offset: Int,
+    expectedGeneration: UInt64? = nil,
     now: () -> Date = Date.init,
     respond: (Data?, CBATTError.Code) -> Void
   ) {
+    guard let readGeneration = expectedGeneration ?? gattReadGate.beginRead(),
+          gattReadGate.canCompleteRead(generation: readGeneration) else {
+      respond(nil, .readNotPermitted)
+      return
+    }
     let generatedAt = now()
     let enin = currentEnin(generatedAt)
     let payload = rpid.currentPayload(formatVersion: formatVersion, enin: enin)
+    guard gattReadGate.canCompleteRead(generation: readGeneration) else {
+      respond(nil, .readNotPermitted)
+      return
+    }
     respondRead(
       offset: offset,
       value: payload,
@@ -2481,6 +2497,8 @@ extension BarnardEngine: CBPeripheralManagerDelegate {
     updateGattServiceState(peripheral.state)
     resolvePendingPermissionCompletionsIfPossible()
     emitDebug(level: "info", name: "peripheral_state", data: ["state": peripheral.state.rawValue])
+    // Only explicit host start calls resume GATT reads. A late manager-state
+    // callback after stopAuto() must not reopen the response gate.
     updateAdvertiseState(peripheral.state, start: startAdvertiseInternal)
   }
 
@@ -2522,16 +2540,25 @@ extension BarnardEngine: CBPeripheralManagerDelegate {
   }
 
   public func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
+    guard let readGeneration = gattReadGate.beginRead() else {
+      peripheral.respond(to: request, withResult: .readNotPermitted)
+      return
+    }
+    let respond: (Data?, CBATTError.Code) -> Void = { value, result in
+      guard self.gattReadGate.canCompleteRead(generation: readGeneration) else {
+        peripheral.respond(to: request, withResult: .readNotPermitted)
+        return
+      }
+      if let value { request.value = value }
+      peripheral.respond(to: request, withResult: result)
+    }
     switch request.characteristic.uuid {
     case rpidCharacteristicUUID:
-      processB002Read(offset: request.offset) { value, result in
-        if let value { request.value = value }
-        peripheral.respond(to: request, withResult: result)
-      }
+      processB002Read(offset: request.offset, expectedGeneration: readGeneration, respond: respond)
 
     case displayIdCharacteristicUUID:
       guard shouldServeGattDisplayId() else {
-        peripheral.respond(to: request, withResult: .readNotPermitted)
+        respond(nil, .readNotPermitted)
         emitDebug(level: "trace", name: "gatt_reject_display_id_read", data: [
           "reason": "not_joined_to_event",
         ])
@@ -2541,50 +2568,58 @@ extension BarnardEngine: CBPeripheralManagerDelegate {
       // v2: event-scoped B003 serves 4-byte SHA256(TEK)[0:4]. Read-only.
       let displayId = BarnardCrypto.displayId4(from: rpid.getCurrentTek())
       respondRead(
-        peripheral,
-        request: request,
+        offset: request.offset,
         value: displayId,
-        debugName: "gatt_respond_display_id"
+        debugName: "gatt_respond_display_id",
+        debugData: [:],
+        respond: respond
       )
 
     case eventCodeHashCharacteristicUUID:
       let hash = rpid.getEventCodeHash()
       respondRead(
-        peripheral,
-        request: request,
+        offset: request.offset,
         value: hash,
         debugName: "gatt_respond_event_code_hash",
-        debugData: ["isEmpty": hash.isEmpty]
+        debugData: ["isEmpty": hash.isEmpty],
+        respond: respond
       )
     case eventInfoCharacteristicUUID:
-      respondEventInfoRead(peripheral, request: request)
+      processEventInfoRead(
+        request.central.identifier, offset: request.offset, expectedGeneration: readGeneration,
+        schedule: { delay, work in
+          DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        },
+        respond: respond
+      )
 
     default:
-      peripheral.respond(to: request, withResult: .attributeNotFound)
-    }
-  }
-
-  private func respondEventInfoRead(_ peripheral: CBPeripheralManager, request: CBATTRequest) {
-    processEventInfoRead(request.central.identifier, offset: request.offset, schedule: { delay, work in
-      DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-    }) { value, status in
-      if let value { request.value = value }
-      peripheral.respond(to: request, withResult: status)
+      respond(nil, .attributeNotFound)
     }
   }
 
   var eventInfoSnapshotCount: Int { eventInfoSnapshots.count }
 
   func processEventInfoRead(
-    _ id: UUID, offset: Int, schedule: (TimeInterval, DispatchWorkItem) -> Void,
+    _ id: UUID, offset: Int, expectedGeneration: UInt64? = nil,
+    schedule: (TimeInterval, DispatchWorkItem) -> Void,
     respond: (Data?, CBATTError.Code) -> Void
   ) {
+    guard let generation = expectedGeneration ?? gattReadGate.beginRead(),
+          gattReadGate.canCompleteRead(generation: generation) else {
+      respond(nil, .readNotPermitted)
+      return
+    }
     let now = Date()
     if let previous = eventInfoSnapshots[id], now.timeIntervalSince(previous.lastRequest) >= 30 {
       eventInfoSnapshots.removeValue(forKey: id)
     }
     if offset == 0 {
       guard let value = eventInfoValueForRead() else {
+        respond(nil, .readNotPermitted)
+        return
+      }
+      guard gattReadGate.canCompleteRead(generation: generation) else {
         respond(nil, .readNotPermitted)
         return
       }

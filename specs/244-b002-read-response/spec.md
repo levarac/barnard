@@ -34,15 +34,26 @@ used to derive the RPID.
   value. A negative offset or an offset past the payload length returns
   invalid offset and produces no callback. Reads of other characteristics
   produce no callback. There is no additional retry behavior.
+- In the native Swift engine, `stopAuto()` synchronously suspends Peripheral
+  responses for every GATT characteristic and returns `.readNotPermitted` to
+  reads received while suspended. A read already in progress when Stop occurs
+  is rejected if it has not yet been handed to CoreBluetooth. Resuming service
+  later does not make that stale read valid.
+- `startAuto()` and explicit `startAdvertise()` resume Peripheral GATT
+  responses. Suspending the service does not change the joined event or the
+  configured own event-info value; `leaveEvent()` remains the separate event
+  reset operation. Calling `stopAdvertise()` alone retains its existing
+  advertising-only behavior.
 
 ## Compatibility and privacy
 
-The Swift callback is additive. GATT characteristic values, their layout,
-and response handling retain the existing protocol. There are no schema
-changes. No device-unique persistent identifier is added to the wire. The
-engine passes RPID bytes only to the installed in-process callback and in
-the existing GATT response. This feature adds no RPID logging, persistence,
-or network transfer. The event carries no Central identifier.
+The Swift callback is additive. Stop/resume changes only whether the Swift
+Peripheral accepts GATT reads; characteristic values, their layout, and the
+wire protocol are unchanged. There are no schema changes. No device-unique
+persistent identifier is added to the wire. The engine passes RPID bytes only
+to the installed in-process callback and in the existing GATT response. This
+feature adds no RPID logging, persistence, or network transfer. The event
+carries no Central identifier.
 
 ## Example
 
