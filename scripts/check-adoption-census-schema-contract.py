@@ -275,6 +275,7 @@ def main() -> int:
         decision("requires_chooser", None, "invalid_domain_policy"),
         decision("requires_chooser", None, "domain_mismatch"),
         decision("requires_chooser", None, "no_candidate_in_domain"),
+        decision("requires_chooser", None, "census_equivocation"),
         decision("domain_authority_inconsistency", None, None),
     ]
     invalid_cases = [
