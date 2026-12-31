@@ -1126,8 +1126,9 @@ public final class BarnardEngine: NSObject {
     }
     shouldStartScanWhenReady = false
     let options: [String: Any] = [CBCentralManagerScanOptionAllowDuplicatesKey: allowDuplicates]
-    eventInfoRetryBudget.clearAll()
-    eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(startedAt: Date().timeIntervalSince1970)
+    let now = Date().timeIntervalSince1970
+    eventInfoRetryBudget.reset(startingAt: now)
+    eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(startedAt: now)
     manager.scanForPeripherals(withServices: [discoveryServiceUUID], options: options)
     isScanning = true
     emitState(reasonCode: "scan_start")
@@ -1167,8 +1168,9 @@ public final class BarnardEngine: NSObject {
     peripheralCharacteristics.removeAll()
     peripheralReadValues.removeAll()
     b004ReadRetries.removeAll()
-    eventInfoRetryBudget.clearAll()
-    eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(startedAt: Date().timeIntervalSince1970)
+    let now = Date().timeIntervalSince1970
+    eventInfoRetryBudget.reset(startingAt: now)
+    eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(startedAt: now)
     lastDiscoveryNameById.removeAll()
     knownPeers.removeAll()
 

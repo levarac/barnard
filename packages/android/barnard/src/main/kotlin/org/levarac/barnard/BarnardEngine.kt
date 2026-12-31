@@ -920,8 +920,9 @@ public class BarnardEngine(private val appContext: Context) {
             .build()
 
         synchronized(eventInfoStateLock) {
-            eventInfoRetryBudget.clearAll()
-            eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            eventInfoRetryBudget.reset(now)
+            eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(now)
         }
         s.startScan(listOf(filter), settings, cb)
         isScanning = true
@@ -963,8 +964,9 @@ public class BarnardEngine(private val appContext: Context) {
         pendingBoundaryRetryDevices.clear()
         boundaryRetryBudget.clearAll()
         synchronized(eventInfoStateLock) {
-            eventInfoRetryBudget.clearAll()
-            eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            eventInfoRetryBudget.reset(now)
+            eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(now)
         }
         peripheralReadValues.clear()
         knownPeers.clear()

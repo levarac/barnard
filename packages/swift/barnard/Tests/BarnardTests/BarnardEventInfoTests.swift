@@ -100,6 +100,15 @@ final class BarnardEventInfoTests: XCTestCase {
     XCTAssertFalse(names.additionalEventsOmitted)
   }
 
+  func testRejectedLookupsDoNotExtendDiscoverySession() {
+    let budget = BarnardEventInfoRetryBudget()
+    let peer = UUID()
+    XCTAssertTrue(budget.canStart(UUID(), now: 0))
+    budget.recordSemanticUnavailable(peer, now: 240)
+    XCTAssertFalse(budget.canStart(peer, now: 299))
+    XCTAssertTrue(budget.canStart(peer, now: 300))
+  }
+
   func testRetryBudgetAllowsOnlyTwoTransportAttemptsWithThirtySecondBackoff() {
     let retries = BarnardEventInfoRetryBudget()
     let peer = UUID()

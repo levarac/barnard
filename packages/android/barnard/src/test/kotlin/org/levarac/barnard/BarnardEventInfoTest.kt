@@ -12,6 +12,15 @@ import org.junit.Test
 
 class BarnardEventInfoTest {
     @Test
+    fun rejectedLookupsDoNotExtendDiscoverySession() {
+        val budget = BarnardEventInfoRetryBudget()
+        assertEquals(true, budget.canStart("first", 0L))
+        budget.recordSemanticUnavailable("peer", 240_000L)
+        assertEquals(false, budget.canStart("peer", 299_999L))
+        assertEquals(true, budget.canStart("peer", 300_000L))
+    }
+
+    @Test
     fun failedSuccessfulB005ResponseDiscardsItsSnapshot() {
         assertEquals(true, shouldDiscardEventInfoSnapshotAfterResponse(BluetoothGatt.GATT_SUCCESS, responseSent = false))
         assertEquals(false, shouldDiscardEventInfoSnapshotAfterResponse(BluetoothGatt.GATT_SUCCESS, responseSent = true))
