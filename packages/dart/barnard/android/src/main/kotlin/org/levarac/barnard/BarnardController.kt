@@ -542,7 +542,7 @@ internal class BarnardController(
         emitDebug("info", "scan_stop", null)
     }
 
-    private fun resetPeerDiscoveryState(reason: String) {
+    private fun resetPeerDiscoveryState(reason: String): Unit = synchronized(gattCallback) {
         connectQueue.clear()
         activeGatt?.close()
         activeGatt = null
