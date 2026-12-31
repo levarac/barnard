@@ -213,9 +213,23 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   Future<void> _init() async {
     await _smokeLog.reset();
+    if (!mounted) return;
     final BarnardBleClient client = await BarnardBleClient.create();
-    final BarnardPermissionStatus permissionStatus = await client
-        .getPermissionStatus();
+    if (!mounted) {
+      await client.dispose();
+      return;
+    }
+    final BarnardPermissionStatus permissionStatus;
+    try {
+      permissionStatus = await client.getPermissionStatus();
+    } catch (_) {
+      await client.dispose();
+      rethrow;
+    }
+    if (!mounted) {
+      await client.dispose();
+      return;
+    }
 
     _eventsSub = client.events.listen((BarnardEvent e) {
       unawaited(_smokeLog.write(_formatEventForSmokeLog(e)));

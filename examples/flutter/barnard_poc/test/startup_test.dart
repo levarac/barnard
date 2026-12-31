@@ -1,0 +1,85 @@
+import "dart:async";
+import "dart:convert";
+import "dart:io";
+
+import "package:barnard_poc/main.dart";
+import "package:flutter/services.dart";
+import "package:flutter/widgets.dart";
+import "package:flutter_test/flutter_test.dart";
+
+class _Documents extends Fake implements Directory {
+  @override
+  String get path => "Documents";
+
+  @override
+  bool existsSync() => true;
+}
+
+class _LogFile extends Fake implements File {
+  @override
+  String get path => "Documents/barnard-smoke.ndjson";
+
+  @override
+  Future<File> writeAsString(
+    String contents, {
+    FileMode mode = FileMode.write,
+    Encoding encoding = utf8,
+    bool flush = false,
+  }) async => this;
+}
+
+class _LogIO extends IOOverrides {
+  @override
+  Directory createDirectory(String path) => _Documents();
+
+  @override
+  File createFile(String path) => _LogFile();
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final calls = <String>[];
+  const methods = MethodChannel("barnard/methods");
+  const events = MethodChannel("barnard/events");
+  const debug = MethodChannel("barnard/debugEvents");
+  late Completer<Map<String, Object?>> permission;
+
+  setUp(() {
+    IOOverrides.global = _LogIO();
+    calls.clear();
+    messenger.setMockMethodCallHandler(methods, (call) async {
+      calls.add(call.method);
+      switch (call.method) {
+        case "getMyDisplayId":
+          return "1234abcd";
+        case "getPermissionStatus":
+          return permission.future;
+        default:
+          return null;
+      }
+    });
+    for (final channel in [events, debug]) {
+      messenger.setMockMethodCallHandler(channel, (call) async => null);
+    }
+  });
+
+  tearDown(() {
+    IOOverrides.global = null;
+    for (final channel in [methods, events, debug]) {
+      messenger.setMockMethodCallHandler(channel, null);
+    }
+  });
+
+  testWidgets("unmount during permission lookup disposes the client once", (tester) async {
+    permission = Completer<Map<String, Object?>>();
+    await tester.pumpWidget(const MyApp());
+    expect(calls, contains("getPermissionStatus"));
+    await tester.pumpWidget(const SizedBox.shrink());
+    permission.complete({});
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(calls.where((call) => call == "dispose"), hasLength(1));
+  });
+}
