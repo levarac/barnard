@@ -303,6 +303,43 @@ internal class BarnardGattExchangeTest {
     }
 
     @Test
+    fun coolingPeerDoesNotDelayReadyPeer() {
+        checkConnectionOrder(secondWaitMs = 0)
+    }
+
+    @Test
+    fun allCoolingPeersResumeAtFirstExpiry() {
+        checkConnectionOrder(secondWaitMs = 2_000)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun checkConnectionOrder(secondWaitMs: Long) {
+        val adapter = BluetoothAdapter.getDefaultAdapter()
+        val first = adapter.getRemoteDevice("02:00:00:00:00:02")
+        val second = adapter.getRemoteDevice("02:00:00:00:00:03")
+        val enqueue = controller.javaClass.getDeclaredMethod(
+            "enqueueConnect", android.bluetooth.BluetoothDevice::class.java, Boolean::class.javaPrimitiveType
+        ).apply { isAccessible = true }
+        field("activeGatt").set(controller, gatt)
+        enqueue.invoke(controller, first, false)
+        enqueue.invoke(controller, second, false)
+        val attempts = field("lastConnectAttemptAtMs").get(controller) as MutableMap<String, Long>
+        val now = System.currentTimeMillis()
+        attempts[first.address] = now
+        if (secondWaitMs > 0) attempts[second.address] = now - 10_000 + secondWaitMs
+        field("activeGatt").set(controller, null)
+        controller.javaClass.getDeclaredMethod("pumpConnectQueue").apply { isAccessible = true }.invoke(controller)
+        if (secondWaitMs > 0) {
+            assertNull(field("activeGatt").get(controller))
+            attempts.remove(second.address)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(secondWaitMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
+        assertTrue((field("activeGatt").get(controller) as? BluetoothGatt)?.device == second)
+        assertTrue((field("connectQueue").get(controller) as Collection<*>).size == 1)
+    }
+
+    @Test
     fun rejectedDiscoveryReleasesSlotWithoutDisconnectCallback() {
         // Robolectric refuses discovery when there are no discoverable services.
         connected()

@@ -1070,16 +1070,21 @@ internal class BarnardController(
     @SuppressLint("MissingPermission")
     private fun pumpConnectQueue() {
         if (activeGatt != null) return
-        val device = connectQueue.removeFirstOrNull() ?: return
+        if (connectQueue.isEmpty()) return
         val nowMs = System.currentTimeMillis()
-        val key = device.address ?: ""
-        val last = lastConnectAttemptAtMs[key]
-        if (last != null && nowMs - last < cooldownPerPeerMs) {
-            connectQueue.add(device)
+        var shortestWaitMs = Long.MAX_VALUE
+        val index = connectQueue.indexOfFirst {
+            val last = lastConnectAttemptAtMs[it.address] ?: return@indexOfFirst true
             val remainingMs = cooldownPerPeerMs - (nowMs - last)
-            mainHandler.postDelayed({ pumpConnectQueue() }, remainingMs + 50)
+            shortestWaitMs = minOf(shortestWaitMs, remainingMs)
+            remainingMs <= 0
+        }
+        if (index < 0) {
+            mainHandler.postDelayed({ pumpConnectQueue() }, shortestWaitMs)
             return
         }
+        val device = connectQueue.removeAt(index)
+        val key = device.address ?: ""
         if (!hasConnectPermission()) {
             emitConstraint("permission_denied", "Missing BLUETOOTH_CONNECT permission", requiredAction = "grant_permission")
             return
