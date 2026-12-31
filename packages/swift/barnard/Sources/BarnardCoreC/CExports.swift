@@ -385,6 +385,7 @@ public func barnard_core_verify_self_proof(
 
 /// Returns BarnardCoreWalletSignatureClassification raw values:
 /// 0 invalid, 1 EOA shape, 2 unsupported ERC-6492; -1 on invalid arguments.
+/// A return value of 1 checks length only. Verify the record separately.
 @_cdecl("barnard_core_classify_wallet_signature")
 public func barnard_core_classify_wallet_signature(
   _ signature: UnsafePointer<UInt8>?,
@@ -401,6 +402,8 @@ public func barnard_core_classify_wallet_signature(
 /// acknowledgement_r32/s32 (32 each). Returns
 /// BarnardCoreWalletBindingVerification raw values: 0 invalid, 1 valid,
 /// 2 unsupported ERC-6492; -1 on invalid arguments.
+/// For 0, signing again with corrected inputs may help. For 2, explain that
+/// the wallet type is unsupported. Do not report failure or offer a retry.
 @_cdecl("barnard_core_verify_wallet_binding")
 public func barnard_core_verify_wallet_binding(
   _ bindingTextUtf8: UnsafePointer<UInt8>?,

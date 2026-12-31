@@ -54,6 +54,9 @@ class BarnardPermissionStatus {
   bool get hasBlockedPermissions => blockedPermissions.isNotEmpty;
 }
 
+/// A pending decision (notDetermined) or unknown status gives no evidence of
+/// denial. Explain restrictions or unsupported permissions separately. Offer
+/// a prompt only for permissions listed in requestablePermissions.
 enum BarnardPermissionDecision {
   granted,
   denied,

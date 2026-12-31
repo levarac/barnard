@@ -10,9 +10,14 @@ public interface BarnardRelayOutputSink { public fun start(container: ByteArray)
 public fun interface BarnardRelayJoinedEventProvider { public fun joinedEventId(): ByteArray? }
 public sealed class BarnardRelayVerification {
     public data object Rejected : BarnardRelayVerification()
+    /** The envelope passed its own signature check. Only [RegistryVerified] confirms the registered event. */
     public data object RadioSelfVerified : BarnardRelayVerification()
     public data class RegistryVerified(val eventId: ByteArray, val validFromEnin: Long, val validThroughEnin: Long, val relayExpiresAtEnin: Long) : BarnardRelayVerification()
 }
+/**
+ * ACCEPTED adds a candidate without promising a broadcast. DUPLICATE means already seen,
+ * SATURATED means the local cache is full, and REJECTED alone does not prove a bad signature.
+ */
 public enum class BarnardRelayObservationResult { ACCEPTED, DUPLICATE, SATURATED, REJECTED }
 
 private val ENIN_RANGE = 0L..0xFFFF_FFFFL

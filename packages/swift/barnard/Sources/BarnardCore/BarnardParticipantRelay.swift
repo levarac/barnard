@@ -13,10 +13,13 @@ public protocol BarnardRelayJoinedEventProvider { func relayJoinedEventId() -> [
 
 public enum BarnardRelayVerification: Equatable {
   case rejected
+  /// The envelope passed its own signature check. Only registryVerified confirms the registered event.
   case radioSelfVerified
   case registryVerified(eventId: [UInt8], validFromEnin: UInt32, validThroughEnin: UInt32, relayExpiresAtEnin: UInt32)
 }
 
+/// Accepted adds a candidate without promising a broadcast. Duplicate means already seen,
+/// saturated means the local cache is full, and rejection alone does not prove a bad signature.
 public enum BarnardRelayObservationResult: Equatable {
   case accepted, duplicate, saturated, rejected
 }

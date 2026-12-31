@@ -397,6 +397,14 @@ Classification is a pure shape check and returns a typed result:
 recovery-ID, recovered-address, and acknowledgement checks occur during
 verification.
 
+For binding and unbinding, `valid` confirms only the supplied record.
+With `invalid`, verification failed and signing again with corrected inputs
+may help. With `smartWalletUnsupported`, Barnard recognized the ERC-6492
+suffix and did not evaluate the contract signature. Hosts MUST tell the user
+that this wallet type is currently unsupported and MUST NOT present a
+verification failure or offer a retry. Repeating the same check cannot
+verify this type, even if the host stores both outcomes as unverified.
+
 ## EOA wallet-binding verification
 
 `verifyWalletBinding` verifies one record only. It takes the byte-exact
