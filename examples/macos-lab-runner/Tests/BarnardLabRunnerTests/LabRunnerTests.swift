@@ -22,4 +22,14 @@ final class LabRunnerTests: XCTestCase {
     guard case .rejected = verifier.verifyRelayEnvelope(bytes, currentEnin: expires)
     else { return XCTFail("expired lease accepted") }
   }
+
+  func testLogCreatesParentsAndReportsInvalidDestination() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("nested/events.jsonl")
+    let reporter = try LabReporter(logPath: file.path)
+    reporter.emitJson(["type": "test"])
+    XCTAssertEqual(try String(contentsOf: file), "{\"type\":\"test\"}\n")
+    XCTAssertThrowsError(try LabReporter(logPath: file.appendingPathComponent("child").path))
+  }
 }

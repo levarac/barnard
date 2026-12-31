@@ -316,9 +316,8 @@ final class LabRunner {
 
 // MARK: - Entry point
 
-let reporter = LabReporter(logPath: LabOptions.logPathHint(CommandLine.arguments))
-
 do {
+  let reporter = try LabReporter(logPath: LabOptions.logPathHint(CommandLine.arguments))
   let options = try LabOptions.parse(Array(CommandLine.arguments.dropFirst()))
   let runner = LabRunner(options: options, reporter: reporter)
   runner.installSignalHandlers()
@@ -334,6 +333,6 @@ do {
   exit(0)
 } catch {
   FileHandle.standardError.write(Data((LabOptions.usage + "\n").utf8))
-  reporter.emitResult("ERROR", "\(error)")
+  print("RESULT=ERROR \(error)")
   exit(LabExit.harness.rawValue)
 }
