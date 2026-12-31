@@ -425,6 +425,7 @@ public final class BarnardEngine: NSObject {
     var rpidReadCompletedAt: Date?
     var detectedDisplayId: Data?
     var waitingForDisplayId = false
+    var waitingForEventInfo = false
     var connected = false
     var eventInfoAttempt = false
     var eventInfoOnly = false
@@ -1362,7 +1363,9 @@ public final class BarnardEngine: NSObject {
         "id": id.uuidString,
         "seconds": self.connectTimeoutSeconds,
       ])
-      if let values = self.peripheralReadValues[id], !self.resolveGattTimeout(id, values: values) {
+      if self.peripheralReadValues[id]?.waitingForEventInfo == true {
+        self.retryEventInfoRead(for: pinned, reason: "timeout")
+      } else if let values = self.peripheralReadValues[id], !self.resolveGattTimeout(id, values: values) {
         self.retryAfterRpidBoundaryCrossing(pinned)
       } else {
         self.finishConnection(pinned)
@@ -1595,15 +1598,16 @@ public final class BarnardEngine: NSObject {
       finishConnection(peripheral)
       return
     }
+    peripheralReadValues[id]?.waitingForEventInfo = true
     peripheral.readValue(for: eventInfo)
   }
 
-  private func retryEventInfoRead(for peripheral: CBPeripheral, error: Error) {
+  private func retryEventInfoRead(for peripheral: CBPeripheral, reason: String) {
     let id = peripheral.identifier
     let now = Date().timeIntervalSince1970
     let generation = discoveryGeneration
     let deadline = eventInfoRetryBudget.recordRecoverableFailure(id, now: now)
-    emitDebug(level: "info", name: "gatt_event_info_unavailable", data: ["id": id.uuidString, "error": error.localizedDescription])
+    emitDebug(level: "info", name: "gatt_event_info_unavailable", data: ["id": id.uuidString, "error": reason])
     finishConnection(peripheral)
     guard let deadline else { return }
     DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline - now)) { [weak self, weak peripheral] in
@@ -2121,6 +2125,7 @@ extension BarnardEngine: CBPeripheralDelegate {
 
   public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
     let id = peripheral.identifier
+    guard activePeripheral === peripheral, peripheralReadValues[id] != nil else { return }
 
     // Distinguish B003 read failure (still emit detection with null) from
     // B002 read failure (drop the detection — no RPID, nothing to emit).
@@ -2131,7 +2136,7 @@ extension BarnardEngine: CBPeripheralDelegate {
           emitDebug(level: "info", name: "gatt_event_info_unavailable", data: ["id": id.uuidString, "reason": "read_not_permitted"])
           finishConnection(peripheral)
         } else {
-          retryEventInfoRead(for: peripheral, error: error)
+          retryEventInfoRead(for: peripheral, reason: error.localizedDescription)
         }
         return
       }

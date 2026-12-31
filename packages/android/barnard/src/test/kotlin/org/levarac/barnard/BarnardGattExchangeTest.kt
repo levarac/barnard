@@ -253,4 +253,34 @@ internal class BarnardGattExchangeTest {
         assertTrue((field("lastConnectAttemptAtMs").get(controller) as Map<*, *>).isEmpty())
         assertNull(field("activeGatt").get(controller))
     }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun refusedRpidRetryCanReachB005WithoutExtendingResolutionBackoff() {
+        rejectRead("eventInfoCharUuid")
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        reads[device.address] = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        field("isScanning").setBoolean(controller, true)
+        callback.onCharacteristicRead(gatt, characteristic("rpidCharUuid").apply { setValue(ByteArray(16)) }, BluetoothGatt.GATT_SUCCESS)
+        val until = field("resolutionBackoffUntilMs").get(controller) as Map<String, Long>
+        val original = until.getValue(device.address)
+        val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        main.idleFor(29, java.util.concurrent.TimeUnit.SECONDS)
+        assertNull(field("activeGatt").get(controller))
+        // Handler time and wall time are separate clocks in Robolectric.
+        val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
+        budget.clear(device.address)
+        budget.recordRecoverableFailure(device.address, System.currentTimeMillis() - 30_000)
+        main.idleFor(1, java.util.concurrent.TimeUnit.SECONDS)
+        val retry = field("activeGatt").get(controller) as BluetoothGatt
+        val retryShadow = Shadow.extract<ShadowBluetoothGatt>(retry)
+        retryShadow.addDiscoverableService(service)
+        retryShadow.setGattCallback(object : BluetoothGattCallback() {})
+        callback.onConnectionStateChange(retry, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+        callback.onCharacteristicRead(retry, characteristic("eventCodeHashCharUuid"), BluetoothGatt.GATT_SUCCESS)
+        assertTrue(retryShadow.isClosed)
+        assertTrue(until.getValue(device.address) == original)
+        assertTrue(!budget.canStart(device.address, System.currentTimeMillis() + 60_000))
+    }
 }
