@@ -215,12 +215,20 @@ class BarnardEngineOwnEnvelopeV2Test {
         val engine = newEngine()
         engine.configureOwnEventInfoEnvelopeV2(container)
 
+        // Enter the active stop path without requiring a Bluetooth radio.
+        engine.javaClass.getDeclaredField("isAdvertising").apply {
+            isAccessible = true
+            setBoolean(engine, true)
+        }
+        assertTrue(engine.getState().isAdvertising)
+
         // Deliberate asymmetry with the relay lease, which stopAdvertise tears
         // down: the lease is engine-elected state that spec 134 requires be
         // rechecked on resume, while this container is host state the engine
         // was handed. Only the host clears it.
         engine.stopAdvertise()
         shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(engine.getState().isAdvertising)
 
         assertArrayEquals(container, engine.ownEventInfoEnvelopeV2)
         assertArrayEquals(container, engine.eventInfoValueForRead())
