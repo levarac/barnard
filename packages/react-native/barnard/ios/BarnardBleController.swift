@@ -838,8 +838,10 @@ final class BarnardBleController: NSObject {
         resolutionBackoffUntil.removeValue(forKey: id)
         boundaryRetryBudget.clear(id)
       } else if rpidData.count != 17 {
+        markGattResolutionFailed(id, reason: "payload_invalid_length", recoverable: false)
         emitDebug(level: "warn", name: "payload_invalid_length", data: ["length": rpidData.count])
       } else {
+        markGattResolutionFailed(id, reason: "payload_unsupported_version", recoverable: false)
         emitDebug(level: "warn", name: "payload_unsupported_version", data: ["formatVersion": Int(rpidData[0])])
       }
     }

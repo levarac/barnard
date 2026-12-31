@@ -95,4 +95,26 @@ internal class BarnardGattExchangeTest {
         assertSame(watchdog, field("connectWatchdog").get(controller))
         assertSame(gatt, field("activeGatt").get(controller))
     }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun refusedRpidBacksOffWithoutRememberingPeer() {
+        shadow.addDiscoverableService(service)
+        shadow.setGattCallback(object : BluetoothGattCallback() {})
+        connected()
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        reads[device.address] = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        val unsupported = ByteArray(17).apply { this[0] = 2 }
+        val before = System.currentTimeMillis()
+        callback.onCharacteristicRead(gatt, characteristic("rpidCharUuid").apply { setValue(unsupported) }, BluetoothGatt.GATT_SUCCESS)
+
+        assertTrue((field("knownPeers").get(controller) as Map<*, *>).isEmpty())
+        val until = field("resolutionBackoffUntilMs").get(controller) as Map<String, Long>
+        assertTrue(until.getValue(device.address) in (before + 300_000)..(System.currentTimeMillis() + 300_000))
+
+        val deadline = until.getValue(device.address)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_FAILURE, BluetoothProfile.STATE_DISCONNECTED)
+        assertTrue(until.getValue(device.address) == deadline)
+    }
 }

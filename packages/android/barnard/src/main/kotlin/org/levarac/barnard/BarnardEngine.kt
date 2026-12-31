@@ -1702,7 +1702,10 @@ public class BarnardEngine(private val appContext: Context) {
     ) {
         if (address.isEmpty()) return
         val backoffMs = if (recoverable) resolutionFailureBackoffMs else resolutionRejectedBackoffMs
-        resolutionBackoffUntilMs[address] = System.currentTimeMillis() + backoffMs
+        // A disconnect error after a refused RPID must not shorten its backoff.
+        val now = System.currentTimeMillis()
+        val deadline = (now + backoffMs).coerceAtLeast(resolutionBackoffUntilMs[address] ?: 0L)
+        resolutionBackoffUntilMs[address] = deadline
         emitDebug(
             if (recoverable) "warn" else "info",
             "gatt_resolution_failed",
@@ -1710,7 +1713,7 @@ public class BarnardEngine(private val appContext: Context) {
                 "address" to address,
                 "reason" to reason,
                 "recoverable" to recoverable,
-                "backoffMs" to backoffMs,
+                "backoffMs" to deadline - now,
             ) + extra
         )
     }
@@ -2099,13 +2102,15 @@ public class BarnardEngine(private val appContext: Context) {
                         detectedDisplayIdHex,
                         lastDiscoveryNameById[address]
                     )
+                    resolutionBackoffUntilMs.remove(address)
                 } else if (rpidData.size != 17) {
+                    markGattResolutionFailed(address, "payload_invalid_length", recoverable = false)
                     emitDebug("warn", "payload_invalid_length", mapOf("length" to rpidData.size))
                 } else {
+                    markGattResolutionFailed(address, "payload_unsupported_version", recoverable = false)
                     val version = rpidData[0].toInt() and 0xFF
                     emitDebug("warn", "payload_unsupported_version", mapOf("formatVersion" to version))
                 }
-                resolutionBackoffUntilMs.remove(address)
                 boundaryRetryBudget.clear(address)
             }
 
