@@ -1,0 +1,98 @@
+// Use of this source code is governed by a BSD-style license.
+
+package org.levarac.barnard
+
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothProfile
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import java.util.UUID
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowBluetoothGatt
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+internal class BarnardGattExchangeTest {
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val controller = BarnardEngine(context)
+    private val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice("02:00:00:00:00:01")
+    private val gatt = ShadowBluetoothGatt.newInstance(device)
+    private val shadow = Shadow.extract<ShadowBluetoothGatt>(gatt)
+    private fun field(name: String) = controller.javaClass.getDeclaredField(name).apply { isAccessible = true }
+
+    private val callback = field("gattCallback").get(controller) as BluetoothGattCallback
+    private val service = BluetoothGattService(field("serviceUuid").get(controller) as UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+
+    private fun connected() {
+        field("activeGatt").set(controller, gatt)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+    }
+
+    private fun characteristic(name: String) = BluetoothGattCharacteristic(field(name).get(controller) as UUID, 0, 0)
+
+    // No PROPERTY_READ, so Android refuses the next read without a callback.
+    private fun rejectRead(name: String) {
+        service.addCharacteristic(characteristic(name))
+        shadow.addDiscoverableService(service)
+        shadow.setGattCallback(object : BluetoothGattCallback() {})
+        connected()
+    }
+
+    @Test
+    fun rejectedEventCodeHashReadReleasesSlot() {
+        rejectRead("eventCodeHashCharUuid")
+        callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+        assertTrue(shadow.isClosed)
+    }
+
+    @Test
+    fun rejectedRpidReadReleasesSlot() {
+        rejectRead("rpidCharUuid")
+        callback.onCharacteristicRead(gatt, characteristic("eventCodeHashCharUuid"), BluetoothGatt.GATT_SUCCESS)
+        assertTrue(shadow.isClosed)
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun rejectedDisplayIdReadKeepsDetectionAndReleasesSlot() {
+        rejectRead("displayIdCharUuid")
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        reads[device.address] = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        val rpid = ByteArray(17).apply { this[0] = 1 }
+        val characteristic = characteristic("rpidCharUuid").apply { setValue(rpid) }
+        callback.onCharacteristicRead(gatt, characteristic, BluetoothGatt.GATT_SUCCESS)
+        assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
+        assertTrue(shadow.isClosed)
+    }
+
+    @Test
+    fun rejectedDiscoveryReleasesSlotWithoutDisconnectCallback() {
+        // Robolectric refuses discovery when there are no discoverable services.
+        connected()
+        assertNull(field("activeGatt").get(controller))
+        assertTrue(shadow.isClosed)
+    }
+
+    @Test
+    fun acceptedDiscoveryKeepsOriginalExchangeDeadline() {
+        shadow.addDiscoverableService(service)
+        shadow.setGattCallback(object : BluetoothGattCallback() {})
+        val watchdog = Runnable {}
+        field("connectWatchdog").set(controller, watchdog)
+        connected()
+        assertSame(watchdog, field("connectWatchdog").get(controller))
+        assertSame(gatt, field("activeGatt").get(controller))
+    }
+}
