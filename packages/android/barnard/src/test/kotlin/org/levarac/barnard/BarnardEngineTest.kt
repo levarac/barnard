@@ -209,6 +209,24 @@ class BarnardEngineTest {
     }
 
     @Test
+    @Config(sdk = [28])
+    fun grantWithoutForwardedResultCompletesBothRequests() {
+        val permission = android.Manifest.permission.ACCESS_FINE_LOCATION
+        val app = org.robolectric.Shadows.shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>())
+        app.denyPermissions(permission)
+        val engine = BarnardEngine(newContext())
+        engine.setActivity(Robolectric.buildActivity(Activity::class.java).create().get())
+        val results = mutableListOf<BarnardPermissionResult>()
+        engine.requestPermissions { results.add(it) }
+        assertTrue(results.isEmpty())
+        app.grantPermissions(permission)
+        engine.requestPermissions { results.add(it) }
+        assertFalse(engine.onRequestPermissionsResult(0xB4D, arrayOf(permission), intArrayOf(0)))
+        assertEquals(2, results.size)
+        assertTrue(results.all { it is BarnardPermissionResult.Granted && it.status.missingPermissions.isEmpty() })
+    }
+
+    @Test
     fun requestPermissionsAlreadyInProgressFailsWithEPermissionRequestInProgress() {
         val engine = BarnardEngine(newContext())
         // Exercise the requestable path as well as the default no-rationale state below.

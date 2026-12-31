@@ -715,6 +715,15 @@ public class BarnardEngine(private val appContext: Context) {
     public fun getPermissionStatus(): BarnardPermissionStatus = permissionStatusPayload()
 
     public fun requestPermissions(callback: (BarnardPermissionResult) -> Unit) {
+        val missing = requiredRuntimePermissions().filter { !hasPermission(it) }
+        if (missing.isEmpty()) {
+            val granted = BarnardPermissionResult.Granted(permissionStatusPayload())
+            val pending = pendingPermissionCallback
+            pendingPermissionCallback = null
+            pending?.invoke(granted)
+            callback(granted)
+            return
+        }
         if (pendingPermissionCallback != null) {
             emitDebug("warn", "request_permissions_already_in_progress", null)
             callback(
@@ -729,11 +738,6 @@ public class BarnardEngine(private val appContext: Context) {
             return
         }
 
-        val missing = requiredRuntimePermissions().filter { !hasPermission(it) }
-        if (missing.isEmpty()) {
-            callback(BarnardPermissionResult.Granted(permissionStatusPayload()))
-            return
-        }
         val requestable = missing.filterNot { isPermissionRequestBlocked(it) }
         if (requestable.isEmpty()) {
             callback(BarnardPermissionResult.Granted(permissionStatusPayload()))

@@ -54,6 +54,27 @@ internal class BarnardPluginTest {
     }
 
     @Test
+    @Config(sdk = [28])
+    fun grantWithoutForwardedResultCompletesBothRequests() {
+        val permission = Manifest.permission.ACCESS_FINE_LOCATION
+        val app = Shadows.shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>())
+        app.denyPermissions(permission)
+        val controller = BarnardController(context, RecordingBinaryMessenger())
+        controller.setActivity(org.robolectric.Robolectric.buildActivity(Activity::class.java).create().get())
+        val request = MethodCall("requestPermissions", null)
+        val first = RecordingResult()
+        val second = RecordingResult()
+        controller.onMethodCall(request, first)
+        assertTrue(first.value == null)
+        app.grantPermissions(permission)
+        controller.onMethodCall(request, second)
+        for (result in listOf(first, second)) {
+            assertEquals(emptyList<String>(), (result.value as Map<*, *>)["missingPermissions"])
+        }
+        assertTrue(!controller.onRequestPermissionsResult(0xB4D, arrayOf(permission), intArrayOf(0)))
+    }
+
+    @Test
     @Config(sdk = [28], shadows = [PermissionActivityShadow::class])
     fun rejectedPermissionRequestCanBeRetried() {
         val permission = Manifest.permission.ACCESS_FINE_LOCATION

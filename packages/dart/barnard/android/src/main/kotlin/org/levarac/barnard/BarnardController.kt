@@ -938,7 +938,11 @@ internal class BarnardController(
     private fun requestPermissions(result: MethodChannel.Result) {
         val missing = requiredRuntimePermissions().filter { !hasPermission(it) }
         if (missing.isEmpty()) {
-            result.success(getPermissionStatus())
+            val status = getPermissionStatus()
+            val pending = pendingPermissionResult
+            pendingPermissionResult = null
+            pending?.success(status)
+            result.success(status)
             return
         }
         val requestable = missing.filterNot { isPermissionRequestBlocked(it) }

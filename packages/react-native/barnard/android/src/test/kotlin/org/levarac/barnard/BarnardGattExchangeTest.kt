@@ -40,6 +40,10 @@ internal class TestArguments {
         @JvmStatic
         @Implementation
         fun createMap(): WritableMap = JavaOnlyMap()
+
+        @JvmStatic
+        @Implementation
+        fun createArray(): com.facebook.react.bridge.WritableArray = com.facebook.react.bridge.JavaOnlyArray()
     }
 }
 
