@@ -386,7 +386,10 @@ public class BarnardEngine(private val appContext: Context) {
         ))
     }
 
-    /** Sets B005 serving state. This is local host state and defaults to off. */
+    /**
+     * Sets B005 serving state. This is local host state and defaults to off.
+     * Join the event first: joining another event or leaving clears the display name.
+     */
     public fun configureEventInfoServing(
         organizerDesignated: Boolean = false,
         eventActiveForDiscovery: Boolean = false,

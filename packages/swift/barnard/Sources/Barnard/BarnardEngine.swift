@@ -669,7 +669,8 @@ public final class BarnardEngine: NSObject {
   }
 
   /// Sets B005's host-local serving state. Both booleans default to false and
-  /// are never placed on wire.
+  /// are never placed on wire. Join the event first: joining another event or
+  /// leaving clears the display name.
   public func configureEventInfoServing(
     organizerDesignated: Bool = false,
     eventActiveForDiscovery: Bool = false,
