@@ -123,9 +123,8 @@ final class BarnardBleController: NSObject {
   /// Debug event callback. `eventName` is always "BarnardDebug".
   var onDebugEvent: ((String, [String: Any]) -> Void)?
 
-  override init() {
-    super.init()
-
+  // Module setup can run off main. Install both callbacks before UIKit can call them.
+  func registerForApplicationLifecycleNotifications() {
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(appDidBecomeActive),

@@ -25,6 +25,7 @@ class Barnard: RCTEventEmitter {
     }
 
     controller = ctrl
+    ctrl.registerForApplicationLifecycleNotifications()
   }
 
   override func supportedEvents() -> [String]! {
