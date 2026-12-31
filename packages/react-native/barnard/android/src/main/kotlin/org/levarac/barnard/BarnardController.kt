@@ -254,18 +254,22 @@ internal class BarnardController(
         beaconChain: BarnardCrypto.BeaconChainConfig,
         eventCode: String?
     ) {
-        synchronized(this) {
-            this.eninMode = eninMode
-            this.eninSeconds = eninSeconds.coerceIn(12L, 3600L)
-            this.beaconChain = beaconChain
+        synchronized(gattCallback) {
+            val seconds = eninSeconds.coerceIn(12L, 3600L)
+            if (this.eninMode != eninMode || this.eninSeconds != seconds || this.beaconChain != beaconChain) {
+                resetPeerDiscoveryState("configure")
+                synchronized(this) {
+                    this.eninMode = eninMode
+                    this.eninSeconds = seconds
+                    this.beaconChain = beaconChain
+                }
+            }
+            if (!eventCode.isNullOrEmpty() && eventCode != this.eventCode) {
+                joinEvent(eventCode)
+            }
+            knownPeers.clear()
+            boundaryRetryBudget.clearAll()
         }
-
-        if (!eventCode.isNullOrEmpty() && eventCode != this.eventCode) {
-            joinEvent(eventCode)
-        }
-
-        knownPeers.clear()
-        boundaryRetryBudget.clearAll()
         emitDebug("info", "configure", mapOf(
             "eninMode" to eninModeName(),
             "eninSeconds" to this.eninSeconds,
@@ -744,6 +748,7 @@ internal class BarnardController(
         return 1
     }
 
+    @Synchronized
     private fun currentEnin(timestampMs: Long = System.currentTimeMillis()): UInt {
         return BarnardCrypto.calculateEnin(
             timestampMs = timestampMs,
@@ -955,7 +960,7 @@ internal class BarnardController(
         }
     }
 
-    private fun handleScanResult(result: ScanResult) {
+    private fun handleScanResult(result: ScanResult): Unit = synchronized(gattCallback) {
         val device = result.device ?: return
         val address = device.address ?: return
         if (!isBarnardScanResult(result)) {
