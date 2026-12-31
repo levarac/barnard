@@ -41,12 +41,10 @@ public class BarnardParticipantRelay(
         if (current !in ENIN_RANGE) return BarnardRelayObservationResult.REJECTED
         if (n !in 1..508 || n + 4 != container.size) return BarnardRelayObservationResult.REJECTED
         val envelope = container.copyOfRange(4, container.size); val digest = MessageDigest.getInstance("SHA-256").digest(envelope); val key = digest.hex()
-        candidates[key]?.let { old ->
-            if (!withinRelayWindow(old, current)) {
-                candidates.remove(key)
-                if (selected == key) deselect()
-                return BarnardRelayObservationResult.REJECTED
-            }
+        val cached = candidates[key]
+        pruneCandidates(current)
+        cached?.let { old ->
+            if (key !in candidates) return BarnardRelayObservationResult.REJECTED
             old.hop = minOf(old.hop, container[1].toInt() and 255)
             if (selected == key && (container[1].toInt() and 255) > 0) retain(peerHandle, clock.nowMilliseconds())
             return BarnardRelayObservationResult.DUPLICATE
@@ -61,7 +59,8 @@ public class BarnardParticipantRelay(
     }
     public fun advance() {
         if (stopped) return; val now = clock.nowMilliseconds(); val current = eninSource.currentEnin() ?: run { teardown(); return }
-        candidates.entries.removeIf { !withinRelayWindow(it.value, current) }; if (selected != null && !candidates.containsKey(selected)) deselect(); selectIfNeeded(selected == null || now >= pinUntil)
+        pruneCandidates(current)
+        selectIfNeeded(selected == null || now >= pinUntil)
         handles.entries.removeIf { now - it.value >= 30_000 }
         var wasActive = false; activeUntil?.let { if (now >= it) { wasActive = true; stopLease() } }
         contentionUntil?.let { if (now >= it) { contentionUntil = null; if (relayCount(now) < 3) startLease(now) } }
@@ -72,6 +71,10 @@ public class BarnardParticipantRelay(
     }
     public fun invalidateDefinition() = teardown(); public fun signatureFailed() = teardown()
     public fun hostStop() { stopped = true; teardown() }; public val isServing: Boolean get() = activeUntil != null
+    private fun pruneCandidates(current: Long) {
+        candidates.entries.removeIf { !withinRelayWindow(it.value, current) }
+        if (selected != null && !candidates.containsKey(selected)) deselect()
+    }
     private fun selectIfNeeded(force: Boolean) {
         if (!force) return; val old = selected; val joined = joinedEventProvider.joinedEventId()
         selected = candidates.entries.sortedWith(
