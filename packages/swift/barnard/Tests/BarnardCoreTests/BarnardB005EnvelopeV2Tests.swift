@@ -97,6 +97,25 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
     XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator))
   }
 
+  /// Replacing certificate bytes invalidates the outer signature. Keep checking the
+  /// certificate with the native backend and supply the delegate only for that outer signature.
+  private struct VectorDelegateRecoverer: BarnardB005PublicKeyRecovering {
+    let outerR: [UInt8]
+    let delegate: [UInt8]
+    private let native = BarnardB005NativeRecoverer()
+
+    init(_ vectors: [String: String], hex: (String) -> [UInt8]) {
+      outerR = Array(hex(vectors["v2_container"]!).suffix(65).prefix(32))
+      delegate = hex(vectors["v2_delegate_public_key"]!)
+    }
+
+    func isValidCompressedKey(_ key: [UInt8]) -> Bool { native.isValidCompressedKey(key) }
+    func recover(recoveryId: Int, r: [UInt8], s: [UInt8], digest: [UInt8]) -> [UInt8]? {
+      if r == outerR { return delegate }
+      return native.recover(recoveryId: recoveryId, r: r, s: s, digest: digest)
+    }
+  }
+
   func testParallaxSubstitutedKeySetIsRejected() throws {
     let v = try load()
     // Spec 122's parallax negative list also names "substituted key set": swap the single
@@ -109,6 +128,19 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
     let container = v["v2_container"]!
     XCTAssertEqual(container.components(separatedBy: originalKeyHex).count - 1, 1, "expected exactly one occurrence of the authority key")
     let mutated = hex(container.replacingOccurrences(of: originalKeyHex, with: substitutedKeyHex))
+    let recoverer = VectorDelegateRecoverer(v, hex: hex)
+    XCTAssertNil(BarnardB005EnvelopeV2.verify(container: mutated, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
+
+    // Keep the original signer (and its kid) and use gated mode to isolate the
+    // certificate eventId check from the open event-code hash check.
+    var envelope = hex(v["v2_envelope"]!)
+    envelope[107] = 1
+    let control = try XCTUnwrap(BarnardB005EnvelopeV2.encodeContainer(relayHopCount: 1, signedEnvelope: envelope))
+    XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: control, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
+    envelope[73] = 2
+    envelope.insert(contentsOf: hex(substitutedKeyHex), at: 74)
+    let expanded = try XCTUnwrap(BarnardB005EnvelopeV2.encodeContainer(relayHopCount: 1, signedEnvelope: envelope))
+    XCTAssertNil(BarnardB005EnvelopeV2.verify(container: expanded, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
     XCTAssertNil(BarnardB005EnvelopeV2.verify(container: mutated, currentEnin: 6_000_000, nameValidator: nameValidator))
   }
 
@@ -133,6 +165,9 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
     XCTAssertEqual(neg["pos_signed_delegation_cert"], oldCert)
     XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: hex(second), currentEnin: 6_000_000, nameValidator: nameValidator))
 
+    let recoverer = VectorDelegateRecoverer(v, hex: hex)
+    let control = try XCTUnwrap(container(withCertHex: oldCert))
+    XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: control, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
     for key in ["neg_inverted_window", "neg_zero_roles", "neg_unassigned_role", "neg_unknown_version",
                 "neg_unknown_field", "neg_missing_window", "neg_wrong_event", "neg_foreign_signer",
                 "neg_corrupt_signature"] {
@@ -140,6 +175,7 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
         XCTFail("\(key): could not build substitute container")
         continue
       }
+      XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer), key)
       XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator), key)
     }
   }
