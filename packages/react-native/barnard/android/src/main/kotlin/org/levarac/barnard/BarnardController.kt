@@ -508,8 +508,7 @@ internal class BarnardController(
             emitError("advertise_failed", "BluetoothLeAdvertiser is null", recoverable = true)
             return
         }
-        if (!ensureGattServer()) return
-        if (isAdvertising) return
+        if (isAdvertising && serviceRegistration.hasServer()) return
 
         val localName = if (isDebugBuild()) {
             val deviceSecret = getOrCreateDeviceSecret()
@@ -535,6 +534,8 @@ internal class BarnardController(
             .setIncludeDeviceName(isDebugBuild())
             .build()
         val cb = synchronized(this) {
+            // Event switches and stop must see the server and its Advertise owner together.
+            if (!ensureGattServer()) return
             if (isAdvertising) return
             if (isDebugBuild()) {
                 if (debugOriginalName == null && !a.name.isNullOrEmpty()) debugOriginalName = a.name
@@ -546,9 +547,7 @@ internal class BarnardController(
         try {
             adv.startAdvertising(settings, data, cb)
         } catch (e: Exception) {
-            synchronized(this) {
-                if (advertiseCallback === cb) isAdvertising = false
-            }
+            clearAdvertiseState(cb)
             throw e
         }
         if (synchronized(this) { advertiseCallback !== cb || !isAdvertising }) {

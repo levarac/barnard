@@ -10,6 +10,10 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattServer
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.BluetoothLeAdvertiser
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanRecord
 import android.bluetooth.le.ScanResult
@@ -17,6 +21,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import java.lang.management.ManagementFactory
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import org.levarac.barnard.BarnardCrypto.toHex
@@ -47,6 +52,23 @@ internal class PendingGattServer : ShadowBluetoothGattServer() {
         super.sendResponse(device, requestId, status, offset, value)
         return true
     }
+}
+
+@Implements(BluetoothLeAdvertiser::class)
+internal class FailingAdvertiser {
+    val started = CountDownLatch(1)
+    val fail = CountDownLatch(1)
+    lateinit var duringStop: () -> Unit
+
+    @Implementation
+    fun startAdvertising(settings: AdvertiseSettings, data: AdvertiseData, callback: AdvertiseCallback) {
+        started.countDown()
+        assertTrue(fail.await(10, TimeUnit.SECONDS))
+        throw IllegalStateException("test start failure")
+    }
+
+    @Implementation
+    fun stopAdvertising(callback: AdvertiseCallback) = duringStop()
 }
 
 @Implements(BluetoothGatt::class)
@@ -1174,6 +1196,47 @@ internal class BarnardGattExchangeTest {
         assertTrue(snapshots.size == 1)
         main.idleFor(1, java.util.concurrent.TimeUnit.SECONDS)
         assertTrue(snapshots.isEmpty())
+    }
+
+    @Test
+    @Config(shadows = [PendingGattServer::class, FailingAdvertiser::class])
+    fun stopClosesRebuiltServerWhenConcurrentAdvertiseStartThrows() {
+        val adapter = BluetoothAdapter.getDefaultAdapter()
+        Shadow.extract<ShadowBluetoothAdapter>(adapter).apply {
+            setEnabled(true)
+            setIsMultipleAdvertisementSupported(true)
+        }
+        val advertiser = Shadow.extract<FailingAdvertiser>(adapter.bluetoothLeAdvertiser)
+        val registration = field("serviceRegistration").get(controller) as BarnardV2Policy.ServiceRegistration<*>
+        val pending = registration.javaClass.getDeclaredField("pending").apply { isAccessible = true }
+        fun server() = Shadow.extract<ShadowBluetoothGattServer>(pending.get(registration) as BluetoothGattServer)
+
+        val start = FutureTask<Unit> {
+            try {
+                controller.startAdvertise()
+                throw AssertionError("Expected startAdvertising to throw")
+            } catch (e: IllegalStateException) {
+                assertEquals("test start failure", e.message)
+            }
+        }
+        Thread(start).apply { isDaemon = true }.start()
+        assertTrue(advertiser.started.await(5, TimeUnit.SECONDS))
+        val first = server()
+        controller.joinEvent("fake-event")
+        assertTrue(first.isClosed)
+        val joined = server()
+        controller.leaveEvent()
+        assertTrue(joined.isClosed)
+        val last = server()
+        // Stop has claimed this callback but has not yet cleared the server.
+        advertiser.duringStop = {
+            advertiser.fail.countDown()
+            start.get(5, TimeUnit.SECONDS)
+        }
+        controller.stopAdvertise()
+        assertTrue(last.isClosed)
+        assertTrue(!registration.hasServer())
+        assertTrue(!controller.getState().isAdvertising)
     }
 
     @Test
