@@ -1146,6 +1146,7 @@ extension BarnardBleController: CBCentralManagerDelegate {
     peripheralCharacteristics.removeValue(forKey: id)
     peripheralReadValues.removeValue(forKey: id)
     activePeripheral = nil
+    schedulePendingBoundaryRetry(id)
     pumpConnectQueue()
   }
 }
