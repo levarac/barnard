@@ -196,7 +196,20 @@ final class VenueEnvelopeProducerTests: XCTestCase {
     guard case .success(let output) = VenueEnvelopeProducer.produce(Fixture.input()) else {
       return XCTFail("produce refused")
     }
-    XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: output.container, currentEnin: 6_000_001, nameValidator: BarnardB005NativeDisplayNameNormalizer(), recoverer: BarnardB005NativeRecoverer()), "refusing to write a fixture the Swift verifier itself rejects")
+    let url = try Self.repoRoot().appendingPathComponent("test-vectors/venue-envelope-producer-fixture.txt")
+    try writeFixture(container: output.container, to: url)
+  }
+
+  private func writeFixture(container: [UInt8], to url: URL) throws {
+    guard BarnardB005EnvelopeV2.verify(
+      container: container, currentEnin: 6_000_001,
+      nameValidator: BarnardB005NativeDisplayNameNormalizer(),
+      recoverer: BarnardB005NativeRecoverer()
+    ) != nil else {
+      throw NSError(domain: "VenueEnvelopeProducerTests", code: 2, userInfo: [
+        NSLocalizedDescriptionKey: "refusing to write a fixture the Swift verifier itself rejects"
+      ])
+    }
 
     let contents = """
     # Cross-language acceptance fixture for tools/venue-envelope-producer.
@@ -204,11 +217,18 @@ final class VenueEnvelopeProducerTests: XCTestCase {
     # key + real BarnardCoreSigning.signRecoverable, NOT a hand-written vector). Read by
     # BarnardVenueEnvelopeProducerFixtureTest.kt in packages/android/barnard, whose only
     # assertion is that Kotlin's BarnardB005EnvelopeV2.verify accepts these same bytes.
-    container_hex=\(hexString(output.container))
+    container_hex=\(hexString(container))
     current_enin=6000001
     """ + "\n"
-    let url = try Self.repoRoot().appendingPathComponent("test-vectors/venue-envelope-producer-fixture.txt")
     try contents.write(to: url, atomically: true, encoding: .utf8)
+  }
+
+  func testInvalidContainerCannotOverwriteFixture() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    try "keep".write(to: url, atomically: true, encoding: .utf8)
+    XCTAssertThrowsError(try writeFixture(container: [], to: url))
+    XCTAssertEqual(try String(contentsOf: url), "keep")
   }
 
   private static func repoRoot() throws -> URL {
