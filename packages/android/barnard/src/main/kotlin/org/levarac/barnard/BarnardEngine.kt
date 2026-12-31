@@ -102,16 +102,16 @@ public class BarnardEngine(private val appContext: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var activity: Activity? = null
+    @Volatile private var activity: Activity? = null
     private var pendingPermissionCallback: ((BarnardPermissionResult) -> Unit)? = null
 
     // MARK: - Event Delivery
 
     /** Called on the main thread with the same event stream the Flutter plugin exposes on `barnard/events`. */
-    public var onEvent: ((BarnardEvent) -> Unit)? = null
+    @Volatile public var onEvent: ((BarnardEvent) -> Unit)? = null
 
     /** Called on the main thread with the same event stream the Flutter plugin exposes on `barnard/debugEvents`. */
-    public var onDebugEvent: ((BarnardDebugEvent) -> Unit)? = null
+    @Volatile public var onDebugEvent: ((BarnardDebugEvent) -> Unit)? = null
 
     // MARK: - UUIDs
 
@@ -132,9 +132,9 @@ public class BarnardEngine(private val appContext: Context) {
     // MARK: - State
 
     @Volatile private var isScanning: Boolean = false
-    private var isAdvertising: Boolean = false
+    @Volatile private var isAdvertising: Boolean = false
     @Volatile private var allowDuplicates: Boolean = true
-    private var formatVersion: Int = 1
+    @Volatile private var formatVersion: Int = 1
     private var debugOriginalName: String? = null
     private val unavailableRssi: Int = 127
     private var eninMode: BarnardCrypto.EninMode = BarnardCrypto.EninMode.FIXED_LENGTH
@@ -143,7 +143,7 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - Event Mode
 
-    private var eventCode: String? = null
+    @Volatile private var eventCode: String? = null
     @Volatile
     private var eventInfoServePolicy = BarnardEventInfoServePolicy()
     @Volatile
@@ -344,8 +344,7 @@ public class BarnardEngine(private val appContext: Context) {
         // it: a caller awaiting this callback (e.g. wrapped in
         // suspendCancellableCoroutine) must not hang forever just because the
         // engine was disposed mid-request.
-        pendingPermissionCallback?.let { callback ->
-            pendingPermissionCallback = null
+        takePermissionCallback()?.let { callback ->
             callback(
                 BarnardPermissionResult.Failed(
                     BarnardPermissionError(
@@ -363,6 +362,7 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - Public API
 
+    @Synchronized
     public fun getCapabilities(): BarnardCapabilities = BarnardCapabilities(
         supportedTransports = listOf("ble"),
         supportsConnectionlessRpid = false,
@@ -374,6 +374,7 @@ public class BarnardEngine(private val appContext: Context) {
         beaconChain = beaconChainInfo(),
     )
 
+    @Synchronized
     public fun getState(): BarnardState = BarnardState(
         isScanning = isScanning,
         isAdvertising = isAdvertising,
@@ -397,9 +398,11 @@ public class BarnardEngine(private val appContext: Context) {
             if (this.eninMode != mode || this.eninSeconds != seconds || this.beaconChain != config) {
                 resetPeerDiscoveryState("configure")
                 synchronized(this) {
-                    this.eninMode = mode
-                    this.eninSeconds = seconds
-                    this.beaconChain = config
+                    synchronized(eventInfoStateLock) {
+                        this.eninMode = mode
+                        this.eninSeconds = seconds
+                        this.beaconChain = config
+                    }
                 }
             }
             if (!eventCode.isNullOrEmpty() && eventCode != this.eventCode) {
@@ -407,11 +410,13 @@ public class BarnardEngine(private val appContext: Context) {
             }
             knownPeers.clear()
         }
-        emitDebug("info", "configure", mapOf(
-            "eninMode" to eninModeName(),
-            "eninSeconds" to this.eninSeconds,
-            "beaconChain" to this.beaconChain.chainId,
-        ))
+        synchronized(this) {
+            emitDebug("info", "configure", mapOf(
+                "eninMode" to eninModeName(),
+                "eninSeconds" to this.eninSeconds,
+                "beaconChain" to this.beaconChain.chainId,
+            ))
+        }
     }
 
     /**
@@ -715,6 +720,7 @@ public class BarnardEngine(private val appContext: Context) {
 
     public fun getMyDisplayId(): String = BarnardCrypto.displayIdString(currentTek)
 
+    @Synchronized
     public fun getCurrentRpi(): String {
         val rpik = BarnardCrypto.deriveRpik(currentTek)
         val rpi = BarnardCrypto.generateRpi(rpik, currentEnin())
@@ -734,29 +740,32 @@ public class BarnardEngine(private val appContext: Context) {
 
     public fun getPermissionStatus(): BarnardPermissionStatus = permissionStatusPayload()
 
+    @Synchronized
+    private fun takePermissionCallback(): ((BarnardPermissionResult) -> Unit)? =
+        pendingPermissionCallback.also { pendingPermissionCallback = null }
+
+    private fun permissionRequestBusy(callback: (BarnardPermissionResult) -> Unit) {
+        emitDebug("warn", "request_permissions_already_in_progress", null)
+        callback(
+            BarnardPermissionResult.Failed(
+                BarnardPermissionError(
+                    code = "E_PERMISSION_REQUEST_IN_PROGRESS",
+                    message = "A Barnard permission request is already in progress",
+                    status = permissionStatusPayload(),
+                )
+            )
+        )
+    }
+
     public fun requestPermissions(callback: (BarnardPermissionResult) -> Unit) {
         val missing = requiredRuntimePermissions().filter { !hasPermission(it) }
         if (missing.isEmpty()) {
             val granted = BarnardPermissionResult.Granted(permissionStatusPayload())
-            val pending = pendingPermissionCallback
-            pendingPermissionCallback = null
-            pending?.invoke(granted)
+            takePermissionCallback()?.invoke(granted)
             callback(granted)
             return
         }
-        if (pendingPermissionCallback != null) {
-            emitDebug("warn", "request_permissions_already_in_progress", null)
-            callback(
-                BarnardPermissionResult.Failed(
-                    BarnardPermissionError(
-                        code = "E_PERMISSION_REQUEST_IN_PROGRESS",
-                        message = "A Barnard permission request is already in progress",
-                        status = permissionStatusPayload(),
-                    )
-                )
-            )
-            return
-        }
+        if (synchronized(this) { pendingPermissionCallback != null }) return permissionRequestBusy(callback)
 
         val requestable = missing.filterNot { isPermissionRequestBlocked(it) }
         if (requestable.isEmpty()) {
@@ -779,11 +788,20 @@ public class BarnardEngine(private val appContext: Context) {
             return
         }
 
-        pendingPermissionCallback = callback
+        val claimed = synchronized(this) {
+            if (pendingPermissionCallback != null) false else {
+                pendingPermissionCallback = callback
+                true
+            }
+        }
+        if (!claimed) return permissionRequestBusy(callback)
         try {
             currentActivity.requestPermissions(requestable.toTypedArray(), permissionRequestCode)
         } catch (e: Exception) {
-            pendingPermissionCallback = null
+            synchronized(this) {
+                if (pendingPermissionCallback !== callback) return
+                pendingPermissionCallback = null
+            }
             callback(
                 BarnardPermissionResult.Failed(
                     BarnardPermissionError(
@@ -805,8 +823,7 @@ public class BarnardEngine(private val appContext: Context) {
         grantResults: IntArray
     ): Boolean {
         if (requestCode != permissionRequestCode) return false
-        val callback = pendingPermissionCallback ?: return false
-        pendingPermissionCallback = null
+        val callback = takePermissionCallback() ?: return false
         callback(BarnardPermissionResult.Granted(permissionStatusPayload()))
         return true
     }
@@ -909,13 +926,15 @@ public class BarnardEngine(private val appContext: Context) {
 
     private fun currentEnin(timestampMs: Long = System.currentTimeMillis()): UInt = eninAt(timestampMs)
 
-    internal var eninAt: (Long) -> UInt = { timestampMs ->
-        BarnardCrypto.calculateEnin(
-            timestampMs = timestampMs,
-            mode = eninMode,
-            eninSeconds = eninSeconds,
-            beaconChain = beaconChain,
-        )
+    @Volatile internal var eninAt: (Long) -> UInt = { timestampMs ->
+        synchronized(eventInfoStateLock) {
+            BarnardCrypto.calculateEnin(
+                timestampMs = timestampMs,
+                mode = eninMode,
+                eninSeconds = eninSeconds,
+                beaconChain = beaconChain,
+            )
+        }
     }
 
     private fun eninModeName(): String {
@@ -1104,12 +1123,6 @@ public class BarnardEngine(private val appContext: Context) {
             }
             val suffix = tail.joinToString("") { "%02x".format(it) }.uppercase()
             val debugName = "BND-" + if (suffix.isEmpty()) "DEAD" else suffix
-            if (debugOriginalName == null && !a.name.isNullOrEmpty()) {
-                debugOriginalName = a.name
-            }
-            if (a.name != debugName) {
-                a.name = debugName
-            }
             debugName
         } else {
             "BNRD"
@@ -1124,8 +1137,27 @@ public class BarnardEngine(private val appContext: Context) {
             .addServiceUuid(ParcelUuid(serviceUuid))
             .setIncludeDeviceName(isDebugBuild())
             .build()
-        adv.startAdvertising(settings, data, advertiseCallback)
-        isAdvertising = true
+        val cb = synchronized(this) {
+            if (isAdvertising) return
+            if (isDebugBuild()) {
+                if (debugOriginalName == null && !a.name.isNullOrEmpty()) debugOriginalName = a.name
+                if (a.name != localName) a.name = localName
+            }
+            isAdvertising = true
+            createAdvertiseCallback().also { advertiseCallback = it }
+        }
+        try {
+            adv.startAdvertising(settings, data, cb)
+        } catch (e: Exception) {
+            synchronized(this) {
+                if (advertiseCallback === cb) isAdvertising = false
+            }
+            throw e
+        }
+        if (synchronized(this) { advertiseCallback !== cb || !isAdvertising }) {
+            adv.stopAdvertising(cb)
+            return
+        }
         emitState("advertise_start")
         emitDebug(
             "info",
@@ -1141,28 +1173,38 @@ public class BarnardEngine(private val appContext: Context) {
     private fun stopAdvertiseInternal() {
         // Spec 134: without Advertise there is no way to serve a relayed value.
         tearDownParticipantRelay("host_stop")
-        if (!isAdvertising) return
-        if (hasAdvertisePermission()) {
-            adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback)
+        val cb = synchronized(this) {
+            if (!isAdvertising) return
+            advertiseCallback
         }
-        clearAdvertiseState()
+        if (hasAdvertisePermission()) {
+            adapter?.bluetoothLeAdvertiser?.stopAdvertising(cb)
+        }
+        if (!clearAdvertiseState(cb)) return
         emitState("advertise_stop")
         emitDebug("info", "advertise_stop", null)
     }
 
-    private fun clearAdvertiseState() {
-        if (isDebugBuild()) {
-            val original = debugOriginalName
-            if (original != null && adapter?.name != original) {
-                adapter?.name = original
+    private fun clearAdvertiseState(cb: AdvertiseCallback, errorCode: Int? = null): Boolean {
+        val server = synchronized(this) {
+            if (advertiseCallback !== cb || !isAdvertising) return false
+            if (errorCode != null) emitError("advertise_failed", "errorCode=$errorCode", recoverable = true)
+            if (isDebugBuild()) {
+                val original = debugOriginalName
+                if (original != null && adapter?.name != original) {
+                    adapter?.name = original
+                }
+                debugOriginalName = null
             }
-            debugOriginalName = null
+            isAdvertising = false
+            synchronized(eventInfoStateLock) {
+                eventInfoSnapshots.clear()
+            }
+            serviceRegistration.clear()
         }
-        isAdvertising = false
-        serviceRegistration.clear()?.close()
-        synchronized(eventInfoStateLock) {
-            eventInfoSnapshots.clear()
-        }
+        server?.close()
+        if (errorCode != null) emitState("advertise_failed")
+        return true
     }
 
     // MARK: - GATT Server (v2)
@@ -1267,6 +1309,7 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - Event Emission
 
+    @Synchronized
     private fun emitState(reasonCode: String?) {
         val state = BarnardState(
             isScanning = isScanning,
@@ -1602,15 +1645,18 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - Advertise Callback
 
-    private val advertiseCallback = object : AdvertiseCallback() {
+    private var advertiseCallback: AdvertiseCallback = createAdvertiseCallback()
+
+    private fun createAdvertiseCallback(): AdvertiseCallback = object : AdvertiseCallback() {
         override fun onStartFailure(errorCode: Int) {
-            emitError("advertise_failed", "errorCode=$errorCode", recoverable = true)
-            clearAdvertiseState()
-            emitState("advertise_failed")
+            clearAdvertiseState(this, errorCode)
         }
 
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
-            emitDebug("info", "advertise_started", null)
+            synchronized(this@BarnardEngine) {
+                if (advertiseCallback !== this || !isAdvertising) return
+                emitDebug("info", "advertise_started", null)
+            }
         }
     }
 
@@ -2401,7 +2447,7 @@ public class BarnardEngine(private val appContext: Context) {
     // MARK: - GATT Server Callback (v2)
 
     private inner class GattServerCallback : BluetoothGattServerCallback() {
-        lateinit var server: BluetoothGattServer
+        @Volatile lateinit var server: BluetoothGattServer
 
         @SuppressLint("MissingPermission")
         override fun onServiceAdded(status: Int, service: BluetoothGattService) {

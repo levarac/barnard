@@ -103,9 +103,9 @@ internal class BarnardController(
     // MARK: - State
 
     @Volatile private var isScanning: Boolean = false
-    private var isAdvertising: Boolean = false
+    @Volatile private var isAdvertising: Boolean = false
     private var allowDuplicates: Boolean = true
-    private var formatVersion: Int = 1
+    @Volatile private var formatVersion: Int = 1
     private var debugOriginalName: String? = null
     private val unavailableRssi: Int = 127
     private var eninMode: BarnardCrypto.EninMode = BarnardCrypto.EninMode.FIXED_LENGTH
@@ -114,7 +114,7 @@ internal class BarnardController(
 
     // MARK: - Event Mode
 
-    private var eventCode: String? = null
+    @Volatile private var eventCode: String? = null
     @Volatile
     private var currentTek: ByteArray = ByteArray(16)
 
@@ -642,12 +642,6 @@ internal class BarnardController(
             }
             val suffix = tail.joinToString("") { "%02x".format(it) }.uppercase()
             val debugName = "BND-" + if (suffix.isEmpty()) "DEAD" else suffix
-            if (debugOriginalName == null && !a.name.isNullOrEmpty()) {
-                debugOriginalName = a.name
-            }
-            if (a.name != debugName) {
-                a.name = debugName
-            }
             debugName
         } else {
             "BNRD"
@@ -662,8 +656,27 @@ internal class BarnardController(
             .addServiceUuid(ParcelUuid(serviceUuid))
             .setIncludeDeviceName(isDebugBuild())
             .build()
-        adv.startAdvertising(settings, data, advertiseCallback)
-        isAdvertising = true
+        val cb = synchronized(this) {
+            if (isAdvertising) return
+            if (isDebugBuild()) {
+                if (debugOriginalName == null && !a.name.isNullOrEmpty()) debugOriginalName = a.name
+                if (a.name != localName) a.name = localName
+            }
+            isAdvertising = true
+            createAdvertiseCallback().also { advertiseCallback = it }
+        }
+        try {
+            adv.startAdvertising(settings, data, cb)
+        } catch (e: Exception) {
+            synchronized(this) {
+                if (advertiseCallback === cb) isAdvertising = false
+            }
+            throw e
+        }
+        if (synchronized(this) { advertiseCallback !== cb || !isAdvertising }) {
+            adv.stopAdvertising(cb)
+            return
+        }
         emitState("advertise_start")
         emitDebug(
             "info",
@@ -677,25 +690,35 @@ internal class BarnardController(
     }
 
     private fun stopAdvertise() {
-        if (!isAdvertising) return
-        if (hasAdvertisePermission()) {
-            adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback)
+        val cb = synchronized(this) {
+            if (!isAdvertising) return
+            advertiseCallback
         }
-        clearAdvertiseState()
+        if (hasAdvertisePermission()) {
+            adapter?.bluetoothLeAdvertiser?.stopAdvertising(cb)
+        }
+        if (!clearAdvertiseState(cb)) return
         emitState("advertise_stop")
         emitDebug("info", "advertise_stop", null)
     }
 
-    private fun clearAdvertiseState() {
-        if (BuildConfig.DEBUG) {
-            val original = debugOriginalName
-            if (original != null && adapter?.name != original) {
-                adapter?.name = original
+    private fun clearAdvertiseState(cb: AdvertiseCallback, errorCode: Int? = null): Boolean {
+        val server = synchronized(this) {
+            if (advertiseCallback !== cb || !isAdvertising) return false
+            if (errorCode != null) emitError("advertise_failed", "errorCode=$errorCode", recoverable = true)
+            if (BuildConfig.DEBUG) {
+                val original = debugOriginalName
+                if (original != null && adapter?.name != original) {
+                    adapter?.name = original
+                }
+                debugOriginalName = null
             }
-            debugOriginalName = null
+            isAdvertising = false
+            serviceRegistration.clear()
         }
-        isAdvertising = false
-        serviceRegistration.clear()?.close()
+        server?.close()
+        if (errorCode != null) emitState("advertise_failed")
+        return true
     }
 
     // MARK: - GATT Server (v2)
@@ -1097,15 +1120,18 @@ internal class BarnardController(
 
     // MARK: - Advertise Callback
 
-    private val advertiseCallback = object : AdvertiseCallback() {
+    private var advertiseCallback: AdvertiseCallback = createAdvertiseCallback()
+
+    private fun createAdvertiseCallback(): AdvertiseCallback = object : AdvertiseCallback() {
         override fun onStartFailure(errorCode: Int) {
-            emitError("advertise_failed", "errorCode=$errorCode", recoverable = true)
-            clearAdvertiseState()
-            emitState("advertise_failed")
+            clearAdvertiseState(this, errorCode)
         }
 
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
-            emitDebug("info", "advertise_started", null)
+            synchronized(this@BarnardController) {
+                if (advertiseCallback !== this || !isAdvertising) return
+                emitDebug("info", "advertise_started", null)
+            }
         }
     }
 
@@ -1790,7 +1816,7 @@ internal class BarnardController(
     // MARK: - GATT Server Callback (v2)
 
     private inner class GattServerCallback : BluetoothGattServerCallback() {
-        lateinit var server: BluetoothGattServer
+        @Volatile lateinit var server: BluetoothGattServer
 
         @SuppressLint("MissingPermission")
         override fun onServiceAdded(status: Int, service: BluetoothGattService) {

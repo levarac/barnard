@@ -264,6 +264,35 @@ internal class BarnardGattExchangeTest {
         assertTrue(!shadow.isClosed)
     }
 
+    @Test
+    fun advertiseFailureCannotClearAReplacement() {
+        val old = field("advertiseCallback").get(controller) as android.bluetooth.le.AdvertiseCallback
+        val replacement = object : android.bluetooth.le.AdvertiseCallback() {}
+        field("isAdvertising").setBoolean(controller, true)
+
+        whileBlockedBy(controller, { old.onStartFailure(android.bluetooth.le.AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR) }) {
+            field("advertiseCallback").set(controller, replacement)
+        }
+        assertTrue(field("isAdvertising").getBoolean(controller))
+    }
+
+    @Test
+    fun permissionResultCannotTakeCallbackAlreadyClaimedByDispose() {
+        val received = mutableListOf<BarnardPermissionResult>()
+        val pending: (BarnardPermissionResult) -> Unit = {
+            assertTrue(!Thread.holdsLock(controller))
+            received.add(it)
+        }
+        field("pendingPermissionCallback").set(controller, pending)
+        whileBlockedBy(controller, {
+            assertTrue(!controller.onRequestPermissionsResult(0xB4D, emptyArray(), intArrayOf()))
+        }) {
+            assertSame(pending, field("pendingPermissionCallback").get(controller))
+            field("pendingPermissionCallback").set(controller, null)
+        }
+        assertTrue(received.isEmpty())
+    }
+
     private fun whileBlockedBy(monitor: Any, operation: () -> Unit, check: () -> Unit) {
         val started = CountDownLatch(1)
         val task = FutureTask<Unit> {

@@ -358,6 +358,18 @@ internal class BarnardGattExchangeTest {
         assertTrue(!shadow.isClosed)
     }
 
+    @Test
+    fun advertiseFailureCannotClearAReplacement() {
+        val old = field("advertiseCallback").get(controller) as android.bluetooth.le.AdvertiseCallback
+        val replacement = object : android.bluetooth.le.AdvertiseCallback() {}
+        field("isAdvertising").setBoolean(controller, true)
+
+        whileBlockedBy(controller, { old.onStartFailure(android.bluetooth.le.AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR) }) {
+            field("advertiseCallback").set(controller, replacement)
+        }
+        assertTrue(field("isAdvertising").getBoolean(controller))
+    }
+
     private fun whileBlockedBy(monitor: Any, operation: () -> Unit, check: () -> Unit) {
         val started = CountDownLatch(1)
         val task = FutureTask<Unit> {
