@@ -656,6 +656,7 @@ public enum class BarnardAdoptionFallbackReason {
     NO_AUTHORITATIVE_CENSUS,
     INVALID_DOMAIN_POLICY,
     NO_CANDIDATE_IN_DOMAIN,
+    CENSUS_EQUIVOCATION,
 }
 
 public sealed class BarnardAdoptionDecisionResult {
@@ -718,24 +719,31 @@ public object BarnardAdoptionDecision {
         if (candidates.any { nowUnixSeconds < it.observedAtUnixSeconds || nowUnixSeconds - it.observedAtUnixSeconds > domainPolicy.maximumCandidateAgeSeconds }) {
             return BarnardAdoptionDecisionResult.RequiresChooser(BarnardAdoptionFallbackReason.STALE_CANDIDATE)
         }
-        if (candidates.any { it.qualifiedVoterCount > it.eligibleVoterCount }) {
+        val unique = mutableMapOf<BarnardCensusTuple, BarnardVerifiedCensusCandidate>()
+        for (candidate in candidates) {
+            val previous = unique.put(candidate.censusTuple, candidate)
+            if (previous != null && !previous.exactB005Bytes.contentEquals(candidate.exactB005Bytes)) {
+                return BarnardAdoptionDecisionResult.RequiresChooser(BarnardAdoptionFallbackReason.CENSUS_EQUIVOCATION)
+            }
+        }
+        if (unique.values.any { it.qualifiedVoterCount > it.eligibleVoterCount }) {
             return BarnardAdoptionDecisionResult.RequiresChooser(BarnardAdoptionFallbackReason.INCONSISTENT_ELIGIBILITY)
         }
-        val eligibleCounts = candidates.map { it.eligibleVoterCount }.toSet()
+        val eligibleCounts = unique.values.map { it.eligibleVoterCount }.toSet()
         if (eligibleCounts.size != 1) {
             return BarnardAdoptionDecisionResult.RequiresChooser(BarnardAdoptionFallbackReason.INCONSISTENT_ELIGIBILITY)
         }
         val eligible = eligibleCounts.single()
-        val aggregateQualified = candidates.fold(0uL) { total, candidate -> total + candidate.qualifiedVoterCount.toULong() }
+        val aggregateQualified = unique.values.fold(0uL) { total, candidate -> total + candidate.qualifiedVoterCount.toULong() }
         if (aggregateQualified > eligible.toULong()) {
             return BarnardAdoptionDecisionResult.RequiresChooser(BarnardAdoptionFallbackReason.INCONSISTENT_ELIGIBILITY)
         }
         if (eligible < domainPolicy.minimumEligibleVoterCount) {
             return BarnardAdoptionDecisionResult.RequiresChooser(BarnardAdoptionFallbackReason.INSUFFICIENT_EVIDENCE)
         }
-        val winner = candidates.maxByOrNull { it.qualifiedVoterCount.toInt() }
+        val winner = unique.values.maxByOrNull { it.qualifiedVoterCount.toInt() }
             ?: return BarnardAdoptionDecisionResult.RequiresChooser(BarnardAdoptionFallbackReason.NO_CLEAR_MAJORITY)
-        if (candidates.count { it.qualifiedVoterCount == winner.qualifiedVoterCount } != 1 ||
+        if (unique.values.count { it.qualifiedVoterCount == winner.qualifiedVoterCount } != 1 ||
             winner.qualifiedVoterCount < domainPolicy.minimumQualifiedVoterCount ||
             winner.qualifiedVoterCount.toULong() * 2uL <= eligible.toULong()
         ) return BarnardAdoptionDecisionResult.RequiresChooser(BarnardAdoptionFallbackReason.NO_CLEAR_MAJORITY)

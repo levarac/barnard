@@ -896,6 +896,30 @@ class BarnardAdoptionCensusContractTest {
         bind(boundary + 300uL, window + 1uL)
     }
 
+    @Test
+    fun decisionCountsIdenticalBytesOnceAndRejectsEquivocation() {
+        val vectors = AdoptionCensusVectors.load()
+        val policy = domainPolicy(vectors)
+        val now = vectors.ulong("decision_now")
+        fun bound(key: String) = candidate(
+            vectors, vectors.int(key).toUInt(), vectors.int("eligible_voter_count").toUInt(),
+            vectors.int("decision_observed_at").toUInt(), credentialAuthorityKey = 1,
+        )
+        val other = bound("equivocation_qualified")
+        for (key in listOf("qualified_voter_count", "equivocation_second_winner")) {
+            val winner = bound(key)
+            assertEquals(
+                BarnardAdoptionDecisionResult.AutoAdopt(winner.credentialId),
+                BarnardAdoptionDecision.evaluate(listOf(winner, winner), policy, now),
+            )
+            for (pair in listOf(listOf(winner, other), listOf(other, winner))) {
+                val decision = BarnardAdoptionDecision.evaluate(pair, policy, now)
+                assertTrue(decision is BarnardAdoptionDecisionResult.RequiresChooser)
+                assertEquals("CENSUS_EQUIVOCATION", (decision as BarnardAdoptionDecisionResult.RequiresChooser).reason.name)
+            }
+        }
+    }
+
     private fun domainPolicy(
         vectors: AdoptionCensusVectors,
         authorityPublicKey: ByteArray? = null,
