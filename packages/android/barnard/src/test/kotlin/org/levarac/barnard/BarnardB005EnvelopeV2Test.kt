@@ -67,7 +67,12 @@ class BarnardB005EnvelopeV2Test {
         // would have wrongly accepted. The correct NFC check MUST reject it.
         val decomposedJamo = byteArrayOf(0xe1.toByte(), 0x84.toByte(), 0x80.toByte(), 0xe1.toByte(), 0x85.toByte(), 0xa1.toByte())
         val name = decomposedJamo + ByteArray(nameLength - decomposedJamo.size) { 'x'.code.toByte() }
+        // Hold recovery constant so changing the name cannot fail on the stale signature.
+        val recoverer = AlwaysAcceptingRecoverer(hex(v("authority_public_key")))
+        ByteArray(nameLength) { 'x'.code.toByte() }.copyInto(container, nameStart)
+        assertNotNull(BarnardB005EnvelopeV2.verify(container, 6_000_000, recoverer))
         name.copyInto(container, nameStart)
+        assertNull(BarnardB005EnvelopeV2.verify(container, 6_000_000, recoverer))
         assertNull(BarnardB005EnvelopeV2.verify(container, 6_000_000))
     }
 
