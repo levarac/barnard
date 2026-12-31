@@ -407,8 +407,8 @@ internal object BarnardSigning {
         val address = keccak256(uncompressed.copyOfRange(1, uncompressed.size)).copyOfRange(12, 32)
         if (!address.contentEquals(expectedWalletAddress)) return WalletBindingVerification.INVALID
         val ackMessage = buildWalletAcknowledgementMessage(expectedWalletAddress, walletSignature) ?: return WalletBindingVerification.INVALID
-        val ackV = when (acknowledgement.v) { 0, 27 -> 0; 1, 28 -> 1; else -> return WalletBindingVerification.INVALID }
-        val ackRecovered = secp256k1.recoverPublicKey(ackV, acknowledgement.r, acknowledgement.s, sha256(ackMessage)) ?: return WalletBindingVerification.INVALID
+        // Only the wallet signature uses Ethereum v. The owner signs with a native recovery ID.
+        val ackRecovered = secp256k1.recoverPublicKey(acknowledgement.v, acknowledgement.r, acknowledgement.s, sha256(ackMessage)) ?: return WalletBindingVerification.INVALID
         return if (ackRecovered.contentEquals(expectedOwnerPublicKey)) WalletBindingVerification.VALID else WalletBindingVerification.INVALID
     }
 

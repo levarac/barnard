@@ -124,6 +124,48 @@ final class BarnardOwnerKeyConformanceVectorTests: XCTestCase {
     )
   }
 
+  func testWalletBindingMatchesSharedCases() throws {
+    let vectors = try loadVectors(named: "wallet-binding-v1.txt")
+    let address = try vectors.bytes("address")
+    let owner = try vectors.bytes("owner")
+    let shapes: [String: BarnardCoreWalletSignatureClassification] = [
+      "VALID_EOA_SHAPE": .validEoaShape,
+      "SMART_WALLET_UNSUPPORTED": .smartWalletUnsupported,
+      "INVALID": .invalid,
+    ]
+    let verdicts: [String: BarnardCoreWalletBindingVerification] = [
+      "VALID": .valid,
+      "SMART_WALLET_UNSUPPORTED": .smartWalletUnsupported,
+      "INVALID": .invalid,
+    ]
+    let cases = vectors.values.filter { $0.key.hasPrefix("case_") }
+    XCTAssertEqual(cases.count, 30)
+    for (name, row) in cases {
+      let fields = row.components(separatedBy: " ")
+      guard fields.count == 5 else { return XCTFail("Malformed row: \(name)") }
+      let wallet = try vectors.bytes(fields[1])
+      let ack = try vectors.bytes(fields[2])
+      guard ack.count == 65 else { return XCTFail("Malformed acknowledgement: \(name)") }
+      let acknowledgement = BarnardCoreRecoverableSignature(
+        r: Array(ack[0..<32]), s: Array(ack[32..<64]), v: Int(ack[64])
+      )
+      XCTAssertEqual(
+        BarnardCoreSigning.classifyWalletSignature(wallet),
+        try XCTUnwrap(shapes[fields[3]]), name
+      )
+      XCTAssertEqual(
+        BarnardCoreSigning.verifyWalletBinding(
+          text: try vectors.string(fields[0]),
+          walletSignature: wallet,
+          expectedWalletAddress: address,
+          expectedOwnerPublicKey: owner,
+          acknowledgement: acknowledgement
+        ),
+        try XCTUnwrap(verdicts[fields[4]]), name
+      )
+    }
+  }
+
   func testECDSAProfilePositiveVector() throws {
     let vectors = try loadVectors(named: "secp256k1-ecdsa-v1.txt")
     let signature = BarnardCoreSigning.signRecoverable(

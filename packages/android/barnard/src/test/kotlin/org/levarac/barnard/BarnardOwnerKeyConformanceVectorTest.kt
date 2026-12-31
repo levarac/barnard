@@ -167,6 +167,32 @@ class BarnardOwnerKeyConformanceVectorTest {
     }
 
     @Test
+    fun walletBinding_matchesSharedCases() {
+        val vectors = parseVectors(File(findRepoRoot(), "test-vectors/wallet-binding-v1.txt"))
+        val address = hex(vectors.getValue("address"))
+        val owner = hex(vectors.getValue("owner"))
+        val cases = vectors.filterKeys { it.startsWith("case_") }
+        assertEquals(30, cases.size)
+        for ((name, row) in cases) {
+            val fields = row.split(' ')
+            assertEquals(name, 5, fields.size)
+            val (textKey, walletKey, ackKey, shape, verdict) = fields
+            val wallet = hex(vectors.getValue(walletKey))
+            val ack = hex(vectors.getValue(ackKey))
+            assertEquals(name, 65, ack.size)
+            val acknowledgement = BarnardSigning.RecoverableSignature(
+                ack.copyOfRange(0, 32), ack.copyOfRange(32, 64), ack[64].toInt() and 0xff,
+            )
+            assertEquals(name, WalletSignatureClassification.valueOf(shape), BarnardSigning.classifyWalletSignature(wallet))
+            assertEquals(
+                name,
+                WalletBindingVerification.valueOf(verdict),
+                BarnardSigning.verifyWalletBinding(vectors.getValue(textKey), wallet, address, owner, acknowledgement),
+            )
+        }
+    }
+
+    @Test
     fun ecdsaProfile_positiveVector() {
         val signature = BarnardSigning.signRecoverable(BigInteger(ev("private_key_valid"), 16), hex(ev("message_hash")))
         assertArrayEquals(hex(ev("expected_r")), signature.r)
