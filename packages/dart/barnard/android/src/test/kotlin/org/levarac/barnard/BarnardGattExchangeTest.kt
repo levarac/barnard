@@ -117,4 +117,28 @@ internal class BarnardGattExchangeTest {
         callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_FAILURE, BluetoothProfile.STATE_DISCONNECTED)
         assertTrue(until.getValue(device.address) == deadline)
     }
+
+    private fun armWatchdog() {
+        val arm = controller.javaClass.declaredMethods.single { it.name == "armConnectWatchdog" }
+        arm.isAccessible = true
+        val start = android.os.SystemClock.uptimeMillis()
+        if (arm.parameterCount == 2) {
+            arm.invoke(controller, device.address, start)
+        } else {
+            arm.invoke(controller, gatt, device.address, start)
+        }
+    }
+
+    @Test
+    fun lateArmCannotReplaceNextConnectionDeadline() {
+        val nextDevice = BluetoothAdapter.getDefaultAdapter().getRemoteDevice("02:00:00:00:00:02")
+        val next = ShadowBluetoothGatt.newInstance(nextDevice)
+        val deadline = Runnable {}
+        field("activeGatt").set(controller, next)
+        field("connectWatchdog").set(controller, deadline)
+
+        armWatchdog()
+
+        assertSame(deadline, field("connectWatchdog").get(controller))
+    }
 }

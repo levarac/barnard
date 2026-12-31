@@ -1206,24 +1206,27 @@ internal class BarnardController(
         peripheralReadValues[key] = GattReadValues()
 
         val startedAt = android.os.SystemClock.uptimeMillis()
-        activeGatt =
+        val gatt =
             if (Build.VERSION.SDK_INT >= 23) {
                 device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
             } else {
                 @Suppress("DEPRECATION")
                 device.connectGatt(appContext, false, gattCallback)
             }
+        activeGatt = gatt
         emitDebug("trace", "connect_attempt", mapOf("address" to device.address))
-        armConnectWatchdog(key, startedAt)
+        if (gatt != null) armConnectWatchdog(gatt, key, startedAt)
     }
 
     @SuppressLint("MissingPermission")
-    private fun armConnectWatchdog(address: String, startedAt: Long) {
-        val gatt = activeGatt ?: return
-        cancelConnectWatchdog()
-        val task = Runnable { gattCallback.onExchangeTimeout(gatt, address) }
-        connectWatchdog = task
-        mainHandler.postAtTime(task, startedAt + connectTimeoutMs)
+    private fun armConnectWatchdog(gatt: BluetoothGatt, address: String, startedAt: Long) {
+        synchronized(gattCallback) {
+            if (activeGatt !== gatt) return
+            cancelConnectWatchdog()
+            val task = Runnable { gattCallback.onExchangeTimeout(gatt, address) }
+            connectWatchdog = task
+            mainHandler.postAtTime(task, startedAt + connectTimeoutMs)
+        }
     }
 
     private fun cancelConnectWatchdog() {
