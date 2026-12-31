@@ -237,11 +237,14 @@ A recovered event key with a matching self-certifying eventId but no verified
 Registry Event Definition MUST produce `registry_unverified`, never automatic
 adoption.
 
-The registry validates a replacement against the currently active definition:
-the referenced ID must match, the new ID must differ, the effective index must
-be strictly later than the active window, and the old/new validity intervals
-must not overlap. The SDK's local rotation validator checks this supplied
-chain shape; it does not treat a re-signed credential as a new identity.
+The registry and the SDK's local rotation validator check a replacement
+against the currently active definition. The referenced `replacesCredentialId`
+MUST match the active credential ID. The new credential ID MUST differ from
+the active ID. The `effectiveWindowIndex` MUST be strictly later than the
+active window index. A new signature alone does not change credential identity.
+
+The old and new validity intervals must not overlap. The registry checks
+this condition.
 
 After successful verification, a device derives its local v2 material:
 
@@ -380,9 +383,20 @@ their peripheral handle, RPI, raw observation count, or relayer count differs.
 Different valid signed bytes for the same tuple are
 `census_equivocation`: retain up to two exact payloads for diagnosis, block
 relay and automatic majority use, and report the conflict distinctly. It MUST
-NOT first-seen-win. The cache is bounded; capacity exhaustion is fail-closed.
-Artifacts expire when their census window has passed; expired tuples are not
-relayed or counted.
+NOT first-seen-win. An equivocated tuple MUST remain blocked for the rest
+of its window, even when a repeat of a retained payload returns `duplicate`.
+
+A full cache MUST reject a new, unexpired tuple with `capacity_exceeded`
+without recording it. The host MAY retry after pruning frees space if
+the tuple has not expired. The cache still checks duplicates and conflicts for
+existing tuples while full.
+
+Artifacts expire when their census window has passed. The cache keeps the
+largest `expiredThroughWindow` passed to `prune` as its `expiredWindowFloor`.
+It MUST remove exactly the entries with `windowIndex < expiredWindowFloor`.
+Entries at the floor stay cached. The cache MUST NOT re-admit tuples below
+the floor, even after it forgets individual expired tuples or receives a
+smaller pruning boundary. Expired tuples are never relayed or counted.
 
 ### Post-join N-window self-check
 
