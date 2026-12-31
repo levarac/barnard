@@ -245,6 +245,47 @@ class BarnardB005EnvelopeV2Test {
         }
     }
 
+    @Test fun encoderDelegationCertificateVectors() {
+        val base = vectorOneFields()
+        val cases = parseVectors(File(findRepoRoot(), "test-vectors/b005-encoder-certificates.txt"))
+        assertEquals(7, cases.size)
+        for ((name, row) in cases) {
+            val (certificate, nonce, start, expiry, result) = row.split(",")
+            val cert = when (certificate) {
+                "01" -> byteArrayOf(1)
+                "damaged" -> hex(v("v2_delegation_cert")).also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }
+                "v2" -> hex(v("v2_delegation_cert"))
+                else -> error("Unknown certificate in $name")
+            }
+            val fields = BarnardB005EnvelopeFields(
+                base.registrar, base.anchorOperator, if (nonce == "zero") ByteArray(32) else base.nonce,
+                base.authorityKeys, 1, base.eninSeconds, start.toLong(), expiry.toLong(), expiry.toLong(),
+                base.eventCodeHash, base.eventDisplayName, cert,
+            )
+            when (result) {
+                "encoded" -> assertNotNull(encoded(fields), name)
+                "invalidCertificate" -> assertEquals(BarnardB005EncodeError.INVALID_CERTIFICATE, refusal(fields), name)
+                else -> error("Unknown result in $name")
+            }
+        }
+    }
+
+    @Test fun encoderRefusesUnverifiableDelegationCertificates() {
+        val cert = hex(v("v2_delegation_cert"))
+        val valid = vectorOneFields(cert = cert)
+        assertNotNull(encoded(valid))
+        assertNotNull(refusal(vectorOneFields(cert = byteArrayOf(1))))
+        val damaged = cert.copyOf().also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }
+        assertNotNull(refusal(vectorOneFields(cert = damaged)))
+        fun gated(nonce: ByteArray, start: Long) = BarnardB005EnvelopeFields(
+            valid.registrar, valid.anchorOperator, nonce, valid.authorityKeys, 1, valid.eninSeconds,
+            start, start + 1, start + 1, valid.eventCodeHash, valid.eventDisplayName, cert,
+        )
+        assertNotNull(encoded(gated(valid.nonce, 6_000_000L)))
+        assertNotNull(refusal(gated(ByteArray(32), 6_000_000L)))
+        assertNotNull(refusal(gated(valid.nonce, 0L)))
+    }
+
     /**
      * The byte at spec 122's `A+15` must be **literally 2** on the wire. Asserting it equals
      * [BarnardB005EnvelopeV2.MAX_RELAY_HOPS] would pass whatever that constant happened to be: it
@@ -380,16 +421,35 @@ class BarnardB005EnvelopeV2Test {
      * verify, and an acceptance-only test cannot see it. One byte over must be a named refusal,
      * never a shortened success.
      *
-     * From spec 122's `165 + 33n + L + C`: `n = 1`, `L = 64`, `C = 246` is exactly 508, plus the
-     * container's 4-byte header for exactly 512. Gated mode avoids the open-mode hash binding.
+     * With two authority keys and a 222-byte signed certificate, a 55-byte name
+     * fills the 508-byte envelope. Gated mode avoids the open-mode hash binding.
      */
     @Test fun encoderProducesTheProfileMaximumWithoutTruncating() {
-        fun atSize(certLength: Int) = BarnardB005EnvelopeFields(
-            hex(v("registrar")), hex(v("anchor_operator")), hex(v("nonce")),
-            listOf(hex(v("authority_public_key"))), 1, 300, 100L, 112L, 112L,
-            hex(v("event_code_hash")), "a".repeat(64), ByteArray(certLength) { 7 })
+        val base = vectorOneFields()
+        val issuer = BarnardSigning.deriveSigningKeyPair(ByteArray(32) { 7 }, "maximum")
+        val keys = (base.authorityKeys + listOf(issuer.publicKeyCompressed))
+            .sortedBy { key -> key.joinToString("") { "%02x".format(it) } }
+        val event = assertNotNull(BarnardB005EnvelopeV2.computeEventId(
+            base.registrar, base.anchorOperator, base.nonce, assertNotNull(BarnardB005EnvelopeV2.keySetDigest(keys)),
+        ))
+        fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val kid = hash("levarac:cose-kid:v1\u0000".encodeToByteArray() + issuer.publicKeyCompressed).copyOf(8)
+        val header = byteArrayOf(0xa3.toByte(), 1) + cborNegative47() + byteArrayOf(3) +
+            cborTextField("application/vnd.levarac.delegation-cert+cbor") + byteArrayOf(4) + cborBytesField(kid)
+        val payload = byteArrayOf(0xa6.toByte(), 1, 1, 2) + cborBytesField(event) +
+            byteArrayOf(3) + cborBytesField(hex(v("v2_delegate_public_key"))) + byteArrayOf(4, 1, 5) +
+            cborUint(base.validFromEnin) + byteArrayOf(6) + cborUint(base.validThroughEnin)
+        val structure = assertNotNull(BarnardB005EnvelopeV2.buildSigStructure(header, payload))
+        val signature = BarnardSigning.signRecoverable(issuer.privateKey, hash(structure))
+        val cert = byteArrayOf(0xd2.toByte(), 0x84.toByte()) + cborBytesField(header) +
+            byteArrayOf(0xa0.toByte()) + cborBytesField(payload) + cborBytesField(signature.r + signature.s)
+        assertEquals(222, cert.size)
+        fun atSize(nameLength: Int) = BarnardB005EnvelopeFields(
+            base.registrar, base.anchorOperator, base.nonce, keys, 1, base.eninSeconds, base.validFromEnin,
+            base.validThroughEnin, base.relayExpiresAtEnin, base.eventCodeHash, "a".repeat(nameLength), cert,
+        )
 
-        val unsigned = assertNotNull(encoded(atSize(246)), "the profile maximum must encode")
+        val unsigned = assertNotNull(encoded(atSize(55)), "the profile maximum must encode")
         assertEquals(508 - 65, unsigned.toBeSigned.size, "tbs is the envelope minus its signature")
         val assembled = BarnardB005EnvelopeV2.assembleSignedEnvelope(unsigned.toBeSigned, ByteArray(65) { 9 })
         val signed = assertNotNull((assembled as? BarnardB005AssembleResult.Assembled)?.signedEnvelope, "assembly must accept the profile maximum")
@@ -398,8 +458,8 @@ class BarnardB005EnvelopeV2Test {
         assertEquals(512, container.size, "the container must be exactly the 512-byte profile maximum")
         assertNull(BarnardB005EnvelopeV2.validateStructure(container), "and the maximum must be structurally valid")
 
-        assertNull(encoded(atSize(247)), "509 bytes must be refused, not truncated")
-        assertEquals(BarnardB005EncodeError.ENVELOPE_LENGTH, refusal(atSize(247)), "one byte over the bound must name the length rule")
+        assertNull(encoded(atSize(56)), "509 bytes must be refused, not truncated")
+        assertEquals(BarnardB005EncodeError.ENVELOPE_LENGTH, refusal(atSize(56)), "one byte over the bound must name the length rule")
     }
 
     /**

@@ -10,6 +10,33 @@ PRs, resolved issues, and `specs/` changes by
 `.github/workflows/release-notes.yml`; the entries here are the input the release
 driver draws the drafted summary from (see `RELEASING.md`).
 
+## Unreleased
+
+### Breaking
+
+- **New adoption and B005 error cases.** Exhaustive Swift `switch` and Kotlin
+  `when` expressions must handle `censusEquivocation` / `CENSUS_EQUIVOCATION`
+  in `BarnardAdoptionFallbackReason` and `invalidCertificate` /
+  `INVALID_CERTIFICATE` in `BarnardB005EncodeError`. The v3 adoption decision
+  schema now accepts `census_equivocation` as a reason for `requires_chooser`.
+
+### Fixed
+
+- **Automatic adoption counts each signed census artifact once.** Different
+  signed bytes for the same census tuple now require the chooser. Both SDKs
+  recheck credential expiry at adoption and treat an expired candidate as stale.
+- **The B005 v2 encoder checks delegation certificates.** Swift and Kotlin
+  refuse a certificate unless it passes the verifier's checks for this event
+  at one or more ENINs in the relay window. Relay expiry remains exclusive.
+- **A replacement credential counts only from its boundary.** Verification
+  returns unverified until both the current time and the census reach its
+  effective window. It returned verified before.
+- **Swift: dates without a time window no longer crash.** For a date before
+  1970 or outside the range, `calculateEnin` returns 0 and `stableReadEnin`
+  returns nil. The React Native copy does the same.
+- **Swift adoption accepts a `Data` slice**, and the Kotlin adoption codec
+  refuses a display name with an unpaired surrogate.
+
 ## 0.10.0 — 2026-12-12
 
 *Correction added on 2026-12-12 after the v0.10.0 tag was cut. The tagged
