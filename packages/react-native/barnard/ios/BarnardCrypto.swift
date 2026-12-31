@@ -148,14 +148,22 @@ enum BarnardCrypto {
     eninSeconds: Int = 300,
     beaconChain: BeaconChainConfig = .ethereumMainnet
   ) -> UInt32 {
-    let unixSeconds = Int(date.timeIntervalSince1970)
+    representableEnin(for: date, mode: mode, eninSeconds: eninSeconds, beaconChain: beaconChain) ?? 0
+  }
+
+  private static func representableEnin(
+    for date: Date, mode: EninMode, eninSeconds: Int, beaconChain: BeaconChainConfig
+  ) -> UInt32? {
+    guard let unixSeconds = Int64(exactly: date.timeIntervalSince1970.rounded(.down)) else { return nil }
     switch mode {
     case .fixedLength:
-      let effectiveSeconds = min(max(eninSeconds, 12), 3600)
-      return UInt32(unixSeconds / effectiveSeconds)
+      guard unixSeconds >= 0 else { return nil }
+      let effectiveSeconds = Int64(min(max(eninSeconds, 12), 3600))
+      return UInt32(exactly: unixSeconds / effectiveSeconds)
     case .beaconSlot:
-      let elapsed = unixSeconds - beaconChain.effectiveGenesisUnixSeconds
-      return elapsed <= 0 ? 0 : UInt32(elapsed / beaconChain.effectiveSlotSeconds)
+      let genesis = Int64(beaconChain.effectiveGenesisUnixSeconds)
+      guard unixSeconds > genesis else { return 0 }
+      return UInt32(exactly: (unixSeconds - genesis) / Int64(beaconChain.effectiveSlotSeconds))
     }
   }
 
@@ -166,13 +174,13 @@ enum BarnardCrypto {
     eninSeconds: Int = 300,
     beaconChain: BeaconChainConfig = .ethereumMainnet
   ) -> UInt32? {
-    let startedEnin = calculateEnin(
+    let startedEnin = representableEnin(
       for: startedAt,
       mode: mode,
       eninSeconds: eninSeconds,
       beaconChain: beaconChain
     )
-    let completedEnin = calculateEnin(
+    let completedEnin = representableEnin(
       for: completedAt,
       mode: mode,
       eninSeconds: eninSeconds,
