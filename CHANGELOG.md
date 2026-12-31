@@ -20,12 +20,26 @@ driver draws the drafted summary from (see `RELEASING.md`).
   `INVALID_CERTIFICATE` in `BarnardB005EncodeError`. The v3 adoption decision
   schema now accepts `census_equivocation` as a reason for `requires_chooser`.
 
+- **Flutter reports incomplete events and bad input as errors.** An event with
+  an unknown type, or without a timestamp, signal strength or ENIN, is an error
+  on the event stream; it was filled in with a made-up value before.
+  `bufferMaxSamples` must be above 0, and `submitEventIdHash` throws
+  `ArgumentError` for a hash or challenge of the wrong length. `allGranted` is
+  false when the permission answer is incomplete.
+- **React Native identity calls refuse bad input.** Text that is not whole
+  hexadecimal bytes, an ENIN that is not a whole number and values of the wrong
+  length are errors.
+
 ### Changed
 
 - **The event display name belongs to the joined event.** Joining another
   event or leaving now clears the name set with `configureEventInfoServing`,
   so B005 cannot carry one event's name with another event's hash. Join the
   event first, then set its name.
+- **Swift: `stopAuto()` also stops answering reads.** Every Bluetooth read is
+  refused until the next `startAuto` or `startAdvertise`. A start that a host
+  makes from a callback inside `stopAuto()` does not undo the stop. The iOS code
+  in the Flutter and React Native packages does not do this yet.
 
 ### Fixed
 
