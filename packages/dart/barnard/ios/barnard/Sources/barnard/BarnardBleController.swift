@@ -84,6 +84,7 @@ final class BarnardBleController: NSObject {
   private var peripheralsById: [UUID: CBPeripheral] = [:]
   private var lastConnectAttemptAt: [UUID: Date] = [:]
   private var resolutionBackoffUntil: [UUID: Date] = [:]
+  private var discoveryGeneration: UInt64 = 0
   private var pendingBoundaryRetryPeripherals: [UUID: CBPeripheral] = [:]
   private var activePeripheral: CBPeripheral?
 
@@ -548,6 +549,7 @@ final class BarnardBleController: NSObject {
   }
 
   private func resetPeerDiscoveryState(reason: String) {
+    discoveryGeneration &+= 1
     connectQueue.removeAll()
     if let active = activePeripheral {
       centralManager?.cancelPeripheralConnection(active)
@@ -959,9 +961,10 @@ final class BarnardBleController: NSObject {
 
   private func schedulePendingBoundaryRetry(for id: UUID) {
     guard let peripheral = pendingBoundaryRetryPeripherals.removeValue(forKey: id) else { return }
+    let generation = discoveryGeneration
     DispatchQueue.main.asyncAfter(deadline: .now() + rpidBoundaryRetryDelaySeconds) { [weak self, weak peripheral] in
       guard let self = self, let peripheral = peripheral else { return }
-      if self.isScanning {
+      if self.isScanning, generation == self.discoveryGeneration {
         self.enqueueConnect(peripheral)
       }
     }
