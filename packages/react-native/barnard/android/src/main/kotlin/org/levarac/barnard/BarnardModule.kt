@@ -96,8 +96,24 @@ class BarnardModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    // The module thread and the Activity result can both finish a request.
+    // Transfer ownership under the monitor, then call the Activity or Promise outside it.
+    @Synchronized
+    private fun claimPermissionPromise(promise: Promise): Boolean {
+        if (pendingPermissionPromise != null) return false
+        pendingPermissionPromise = promise
+        return true
+    }
+
+    @Synchronized
+    private fun takePermissionPromise(expected: Promise? = null): Promise? {
+        if (expected != null && pendingPermissionPromise !== expected) return null
+        return pendingPermissionPromise.also { pendingPermissionPromise = null }
+    }
+
     @ReactMethod
     fun requestPermissions(promise: Promise) {
+        var claimed = false
         try {
             val ctrl = controller ?: run {
                 promise.reject("E_NOT_INITIALIZED", "Controller not initialized")
@@ -105,9 +121,7 @@ class BarnardModule(reactContext: ReactApplicationContext) :
             }
             val missing = ctrl.requiredRuntimePermissions().filter { !ctrl.hasPermission(it) }
             if (missing.isEmpty()) {
-                val pending = pendingPermissionPromise
-                pendingPermissionPromise = null
-                pending?.resolve(ctrl.getPermissionStatus(currentActivity))
+                finishPermissionRequest()
                 promise.resolve(ctrl.getPermissionStatus(currentActivity))
                 return
             }
@@ -126,7 +140,8 @@ class BarnardModule(reactContext: ReactApplicationContext) :
                 )
                 return
             }
-            if (pendingPermissionPromise != null) {
+            claimed = claimPermissionPromise(promise)
+            if (!claimed) {
                 promise.reject(
                     "E_PERMISSION_REQUEST_IN_PROGRESS",
                     "A Barnard permission request is already in progress"
@@ -134,16 +149,18 @@ class BarnardModule(reactContext: ReactApplicationContext) :
                 return
             }
 
-            pendingPermissionPromise = promise
             permissionActivity.requestPermissions(
                 requestable.toTypedArray(),
                 permissionRequestCode,
-                this
+                PermissionListener { code, _, _ ->
+                    code == permissionRequestCode && finishPermissionRequest(promise)
+                }
             )
             ctrl.markPermissionsRequested(requestable)
         } catch (e: Exception) {
-            pendingPermissionPromise = null
-            promise.reject("E_REQUEST_PERMISSIONS", e.message, e)
+            if (!claimed || takePermissionPromise(promise) != null) {
+                promise.reject("E_REQUEST_PERMISSIONS", e.message, e)
+            }
         }
     }
 
@@ -215,16 +232,22 @@ class BarnardModule(reactContext: ReactApplicationContext) :
         requestCode: Int,
         permissions: Array<out String>,
         grantResults: IntArray
-    ): Boolean {
-        if (requestCode != permissionRequestCode) return false
-        val promise = pendingPermissionPromise ?: return false
-        pendingPermissionPromise = null
+    ): Boolean = requestCode == permissionRequestCode && finishPermissionRequest()
+
+    private fun finishPermissionRequest(expected: Promise? = null): Boolean {
+        val promise = takePermissionPromise(expected) ?: return false
         val ctrl = controller
         if (ctrl == null) {
             promise.reject("E_NOT_INITIALIZED", "Controller not initialized")
-        } else {
-            promise.resolve(ctrl.getPermissionStatus(currentActivity))
+            return true
         }
+        val status = try {
+            ctrl.getPermissionStatus(currentActivity)
+        } catch (e: Exception) {
+            promise.reject("E_REQUEST_PERMISSIONS", e.message, e)
+            return true
+        }
+        promise.resolve(status)
         return true
     }
 

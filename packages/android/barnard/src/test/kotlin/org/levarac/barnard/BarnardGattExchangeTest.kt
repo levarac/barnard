@@ -10,6 +10,13 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattServer
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.BluetoothLeAdvertiser
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanRecord
+import android.bluetooth.le.ScanResult
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import java.util.UUID
@@ -44,6 +51,23 @@ internal class PendingGattServer : ShadowBluetoothGattServer() {
         super.sendResponse(device, requestId, status, offset, value)
         return true
     }
+}
+
+@Implements(BluetoothLeAdvertiser::class)
+internal class FailingAdvertiser {
+    val started = CountDownLatch(1)
+    val fail = CountDownLatch(1)
+    lateinit var duringStop: () -> Unit
+
+    @Implementation
+    fun startAdvertising(settings: AdvertiseSettings, data: AdvertiseData, callback: AdvertiseCallback) {
+        started.countDown()
+        assertTrue(fail.await(10, TimeUnit.SECONDS))
+        throw IllegalStateException("test start failure")
+    }
+
+    @Implementation
+    fun stopAdvertising(callback: AdvertiseCallback) = duringStop()
 }
 
 @Implements(BluetoothGatt::class)
@@ -203,25 +227,159 @@ internal class BarnardGattExchangeTest {
         callback.onConnectionStateChange(resolution, BluetoothGatt.GATT_FAILURE, BluetoothProfile.STATE_DISCONNECTED)
     }
 
-    private fun whileBlockedBy(monitor: Any, operation: () -> Unit, check: () -> Unit) {
-        val started = CountDownLatch(1)
-        val task = FutureTask<Unit> {
-            started.countDown()
-            operation()
+    @Test
+    @Suppress("DEPRECATION", "UNCHECKED_CAST")
+    fun scanWaitsForGattBeforeExpiringBackoffOrRecordingRssi() {
+        val scan = controller.javaClass.getDeclaredMethod("createScanCallback")
+            .apply { isAccessible = true }.invoke(controller) as ScanCallback
+        field("scanCallback").set(controller, scan)
+        field("isScanning").setBoolean(controller, true)
+        val record = ScanRecord::class.java.getDeclaredMethod("parseFromBytes", ByteArray::class.java)
+            .apply { isAccessible = true }.invoke(null, byteArrayOf(5, 9) + "BNRD".toByteArray()) as ScanRecord
+        val result = ScanResult(device, record, -55, 1L)
+        val deadlines = field("resolutionBackoffUntilMs").get(controller) as MutableMap<String, Long>
+        val rssi = field("discoveredRssi").get(controller) as Map<String, Int>
+        deadlines[device.address] = 0L
+
+        whileBlockedBy(callback, { scan.onScanResult(1, result) }) {
+            assertNull(rssi[device.address])
+            assertEquals(0L, deadlines.getValue(device.address))
+            // The in-flight GATT failure extends the deadline before Scan may decide.
+            deadlines[device.address] = Long.MAX_VALUE
         }
-        val thread = Thread(task)
+
+        assertEquals(-55, rssi.getValue(device.address))
+        assertEquals(Long.MAX_VALUE, deadlines.getValue(device.address))
+        assertNull(field("activeGatt").get(controller))
+        assertTrue((field("connectQueue").get(controller) as Collection<*>).isEmpty())
+    }
+
+    @Test
+    fun stopWaitsForGattBeforeDisarmingWatchdog() {
+        val watchdog = Runnable {}
+        field("connectWatchdog").set(controller, watchdog)
+        field("isScanning").setBoolean(controller, true)
+
+        whileBlockedBy(callback, { controller.stopScan() }) {
+            assertSame(watchdog, field("connectWatchdog").get(controller))
+        }
+        assertNull(field("connectWatchdog").get(controller))
+    }
+
+    @Test
+    fun scanFailureChecksOwnershipBeforeResettingPeers() {
+        val factory = controller.javaClass.getDeclaredMethod("createScanCallback").apply { isAccessible = true }
+        val old = factory.invoke(controller) as ScanCallback
+        val replacement = factory.invoke(controller) as ScanCallback
+        field("scanCallback").set(controller, old)
+        field("isScanning").setBoolean(controller, true)
+
+        whileBlockedBy(callback, { old.onScanFailed(ScanCallback.SCAN_FAILED_INTERNAL_ERROR) }) {
+            assertTrue(field("isScanning").getBoolean(controller))
+            field("scanCallback").set(controller, replacement)
+            field("activeGatt").set(controller, gatt)
+        }
+
+        assertTrue(field("isScanning").getBoolean(controller))
+        assertSame(gatt, field("activeGatt").get(controller))
+        assertTrue(!shadow.isClosed)
+    }
+
+    @Test
+    fun advertiseFailureCannotClearAReplacement() {
+        val old = field("advertiseCallback").get(controller) as android.bluetooth.le.AdvertiseCallback
+        val replacement = object : android.bluetooth.le.AdvertiseCallback() {}
+        field("isAdvertising").setBoolean(controller, true)
+
+        whileBlockedBy(controller, { old.onStartFailure(android.bluetooth.le.AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR) }) {
+            field("advertiseCallback").set(controller, replacement)
+        }
+        assertTrue(field("isAdvertising").getBoolean(controller))
+    }
+
+    @Test
+    fun permissionResultCannotTakeCallbackAlreadyClaimedByDispose() {
+        val received = mutableListOf<BarnardPermissionResult>()
+        val pending: (BarnardPermissionResult) -> Unit = {
+            assertTrue(!Thread.holdsLock(controller))
+            received.add(it)
+        }
+        field("pendingPermissionCallback").set(controller, pending)
+        whileBlockedBy(controller, {
+            assertTrue(!controller.onRequestPermissionsResult(0xB4D, emptyArray(), intArrayOf()))
+        }) {
+            assertSame(pending, field("pendingPermissionCallback").get(controller))
+            field("pendingPermissionCallback").set(controller, null)
+        }
+        assertTrue(received.isEmpty())
+    }
+
+    // BLOCKED alone can also mean contention inside Robolectric or another controller lock.
+    // java.lang.management is not in android.jar, so it is called by reflection.
+    private fun awaitBlockedBy(thread: Thread, monitor: Any) {
+        fun type(name: String) = Class.forName("java.lang.management.$name")
+        val threads = type("ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+        val threadInfo = type("ThreadMXBean").getMethod("getThreadInfo", Long::class.javaPrimitiveType)
+        val ownerId = type("ThreadInfo").getMethod("getLockOwnerId")
+        val lockInfo = type("ThreadInfo").getMethod("getLockInfo")
+        val lockHash = type("LockInfo").getMethod("getIdentityHashCode")
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (thread.isAlive && System.nanoTime() < deadline) {
+            val info = threadInfo.invoke(threads, thread.id) ?: break
+            val lock = lockInfo.invoke(info)
+            if (thread.state == Thread.State.BLOCKED && ownerId.invoke(info) == Thread.currentThread().id &&
+                lock != null && lockHash.invoke(lock) == System.identityHashCode(monitor)
+            ) return
+            thread.join(10)
+        }
+        throw AssertionError("Expected ${thread.name} to block on $monitor, got ${threadInfo.invoke(threads, thread.id)}")
+    }
+
+    private fun whileBlockedBy(monitor: Any, operation: () -> Unit, check: () -> Unit) {
+        val task = FutureTask<Unit> { operation() }
+        val thread = Thread(task).apply { isDaemon = true }
         synchronized(monitor) {
             thread.start()
-            assertTrue(started.await(5, TimeUnit.SECONDS))
-            // Wait for contention or completion, with an upper bound even on a stalled worker.
-            for (i in 1..500) {
-                if (thread.state == Thread.State.BLOCKED || task.isDone) break
-                thread.join(10)
-            }
-            assertEquals(Thread.State.BLOCKED, thread.state)
+            awaitBlockedBy(thread, monitor)
             check()
         }
         task.get(5, TimeUnit.SECONDS)
+    }
+
+    @Test
+    @Config(shadows = [PendingGattServer::class])
+    fun relayProviderCanReadHostStateWhileGattReadWaitsForEnin() {
+        val server = startWhileAdvertising(firstStart = true)
+        val rpid = characteristic("rpidCharUuid")
+        val lock = field("eventInfoStateLock").get(controller)
+        val read = FutureTask<Unit> {
+            server.gattServerCallback.onCharacteristicReadRequest(device, 1, 0, rpid)
+        }
+        controller.configureParticipantRelay(
+            verifier = BarnardRelayVerifier { _, _ -> BarnardRelayVerification.Rejected },
+            joinedEventProvider = BarnardRelayJoinedEventProvider {
+                assertTrue(Thread.holdsLock(lock))
+                val reader = Thread(read, "GATT read").apply { isDaemon = true }
+                reader.start()
+                awaitBlockedBy(reader, lock)
+                val state = controller.getState()
+                val capabilities = controller.getCapabilities()
+                assertTrue(state.isAdvertising)
+                assertEquals(state.eninSeconds, capabilities.eninSeconds)
+                assertEquals(32, controller.getCurrentRpi().length)
+                null
+            },
+        )
+        // Create the relay without a radio observation. Bound the whole callback, including re-entry.
+        synchronized(lock) {
+            controller.javaClass.getDeclaredMethod("ensureParticipantRelayLocked")
+                .apply { isAccessible = true }.invoke(controller)
+        }
+        val timer = FutureTask<Unit> { controller.relayTimerDidFire() }
+        Thread(timer, "relay timer").apply { isDaemon = true }.start()
+        timer.get(10, TimeUnit.SECONDS)
+        read.get(5, TimeUnit.SECONDS)
+        assertEquals(17, server.responses.single().size)
     }
 
     @Test
@@ -1042,6 +1200,47 @@ internal class BarnardGattExchangeTest {
         assertTrue(snapshots.size == 1)
         main.idleFor(1, java.util.concurrent.TimeUnit.SECONDS)
         assertTrue(snapshots.isEmpty())
+    }
+
+    @Test
+    @Config(shadows = [PendingGattServer::class, FailingAdvertiser::class])
+    fun stopClosesRebuiltServerWhenConcurrentAdvertiseStartThrows() {
+        val adapter = BluetoothAdapter.getDefaultAdapter()
+        Shadow.extract<ShadowBluetoothAdapter>(adapter).apply {
+            setEnabled(true)
+            setIsMultipleAdvertisementSupported(true)
+        }
+        val advertiser = Shadow.extract<FailingAdvertiser>(adapter.bluetoothLeAdvertiser)
+        val registration = field("serviceRegistration").get(controller) as BarnardV2Policy.ServiceRegistration<*>
+        val pending = registration.javaClass.getDeclaredField("pending").apply { isAccessible = true }
+        fun server() = Shadow.extract<ShadowBluetoothGattServer>(pending.get(registration) as BluetoothGattServer)
+
+        val start = FutureTask<Unit> {
+            try {
+                controller.startAdvertise()
+                throw AssertionError("Expected startAdvertising to throw")
+            } catch (e: IllegalStateException) {
+                assertEquals("test start failure", e.message)
+            }
+        }
+        Thread(start).apply { isDaemon = true }.start()
+        assertTrue(advertiser.started.await(5, TimeUnit.SECONDS))
+        val first = server()
+        controller.joinEvent("fake-event")
+        assertTrue(first.isClosed)
+        val joined = server()
+        controller.leaveEvent()
+        assertTrue(joined.isClosed)
+        val last = server()
+        // Stop has claimed this callback but has not yet cleared the server.
+        advertiser.duringStop = {
+            advertiser.fail.countDown()
+            start.get(5, TimeUnit.SECONDS)
+        }
+        controller.stopAdvertise()
+        assertTrue(last.isClosed)
+        assertTrue(!registration.hasServer())
+        assertTrue(!controller.getState().isAdvertising)
     }
 
     @Test

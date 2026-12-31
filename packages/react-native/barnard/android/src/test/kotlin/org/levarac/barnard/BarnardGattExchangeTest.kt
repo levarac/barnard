@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattServer
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.ScanCallback
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.facebook.react.bridge.Arguments
@@ -17,7 +18,6 @@ import com.facebook.react.bridge.WritableMap
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import java.util.UUID
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
@@ -326,22 +326,76 @@ internal class BarnardGattExchangeTest {
         assertTrue((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>).isEmpty())
     }
 
-    private fun whileBlockedBy(monitor: Any, operation: () -> Unit, check: () -> Unit) {
-        val started = CountDownLatch(1)
-        val task = FutureTask<Unit> {
-            started.countDown()
-            operation()
+    @Test
+    fun stopWaitsForGattBeforeDisarmingWatchdog() {
+        val watchdog = Runnable {}
+        field("connectWatchdog").set(controller, watchdog)
+        field("isScanning").setBoolean(controller, true)
+
+        whileBlockedBy(callback, { controller.stopScan() }) {
+            assertSame(watchdog, field("connectWatchdog").get(controller))
         }
-        val thread = Thread(task)
+        assertNull(field("connectWatchdog").get(controller))
+    }
+
+    @Test
+    fun scanFailureChecksOwnershipBeforeResettingPeers() {
+        val factory = controller.javaClass.getDeclaredMethod("createScanCallback").apply { isAccessible = true }
+        val old = factory.invoke(controller) as ScanCallback
+        val replacement = factory.invoke(controller) as ScanCallback
+        field("scanCallback").set(controller, old)
+        field("isScanning").setBoolean(controller, true)
+
+        whileBlockedBy(callback, { old.onScanFailed(ScanCallback.SCAN_FAILED_INTERNAL_ERROR) }) {
+            assertTrue(field("isScanning").getBoolean(controller))
+            field("scanCallback").set(controller, replacement)
+            field("activeGatt").set(controller, gatt)
+        }
+
+        assertTrue(field("isScanning").getBoolean(controller))
+        assertSame(gatt, field("activeGatt").get(controller))
+        assertTrue(!shadow.isClosed)
+    }
+
+    @Test
+    fun advertiseFailureCannotClearAReplacement() {
+        val old = field("advertiseCallback").get(controller) as android.bluetooth.le.AdvertiseCallback
+        val replacement = object : android.bluetooth.le.AdvertiseCallback() {}
+        field("isAdvertising").setBoolean(controller, true)
+
+        whileBlockedBy(controller, { old.onStartFailure(android.bluetooth.le.AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR) }) {
+            field("advertiseCallback").set(controller, replacement)
+        }
+        assertTrue(field("isAdvertising").getBoolean(controller))
+    }
+
+    // BLOCKED alone can also mean contention inside Robolectric or another controller lock.
+    // java.lang.management is not in android.jar, so it is called by reflection.
+    private fun awaitBlockedBy(thread: Thread, monitor: Any) {
+        fun type(name: String) = Class.forName("java.lang.management.$name")
+        val threads = type("ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+        val threadInfo = type("ThreadMXBean").getMethod("getThreadInfo", Long::class.javaPrimitiveType)
+        val ownerId = type("ThreadInfo").getMethod("getLockOwnerId")
+        val lockInfo = type("ThreadInfo").getMethod("getLockInfo")
+        val lockHash = type("LockInfo").getMethod("getIdentityHashCode")
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (thread.isAlive && System.nanoTime() < deadline) {
+            val info = threadInfo.invoke(threads, thread.id) ?: break
+            val lock = lockInfo.invoke(info)
+            if (thread.state == Thread.State.BLOCKED && ownerId.invoke(info) == Thread.currentThread().id &&
+                lock != null && lockHash.invoke(lock) == System.identityHashCode(monitor)
+            ) return
+            thread.join(10)
+        }
+        throw AssertionError("Expected ${thread.name} to block on $monitor, got ${threadInfo.invoke(threads, thread.id)}")
+    }
+
+    private fun whileBlockedBy(monitor: Any, operation: () -> Unit, check: () -> Unit) {
+        val task = FutureTask<Unit> { operation() }
+        val thread = Thread(task).apply { isDaemon = true }
         synchronized(monitor) {
             thread.start()
-            assertTrue(started.await(5, TimeUnit.SECONDS))
-            // Wait for contention or completion, with an upper bound even on a stalled worker.
-            for (i in 1..500) {
-                if (thread.state == Thread.State.BLOCKED || task.isDone) break
-                thread.join(10)
-            }
-            assertEquals(Thread.State.BLOCKED, thread.state)
+            awaitBlockedBy(thread, monitor)
             check()
         }
         task.get(5, TimeUnit.SECONDS)
