@@ -651,6 +651,13 @@ class BarnardB005EnvelopeV2Test {
         // as unix seconds would suggest.
         assertEquals(BarnardRegistryAgreement.Mismatched(setOf(BarnardRegistryMismatchField.VALIDITY_WINDOW)), BarnardB005EnvelopeV2.registryAgreement(envelope, definition(validFrom = -1, validUntil = 299)), "negative validFromUnixSeconds must not agree")
 
+        // Cover both ENINs so only the negative start can cause a mismatch.
+        assertEquals(BarnardRegistryAgreement.Agrees, BarnardB005EnvelopeV2.registryAgreement(envelope, definition(0, 599)))
+        assertEquals(
+            BarnardRegistryAgreement.Mismatched(setOf(BarnardRegistryMismatchField.VALIDITY_WINDOW)),
+            BarnardB005EnvelopeV2.registryAgreement(envelope, definition(-1, 599)),
+        )
+
         // Long.MIN_VALUE must not crash the negation in the ceil-division of the start bound.
         assertEquals(BarnardRegistryAgreement.Mismatched(setOf(BarnardRegistryMismatchField.VALIDITY_WINDOW)), BarnardB005EnvelopeV2.registryAgreement(envelope, definition(validFrom = Long.MIN_VALUE, validUntil = 299)), "Long.MIN_VALUE validFrom must not crash and must not agree")
 
