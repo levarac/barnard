@@ -161,6 +161,28 @@ final class BarnardEngineGattTests: XCTestCase {
     XCTAssertFalse(engine.isResolutionBackedOff(peer, now: Date()))
   }
 
+  func testMismatchThenTimeoutKeepsRejectedBackoff() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = beginServices(engine, count: 2)
+    let start = Date()
+    XCTAssertFalse(engine.shouldReadRpid(peer, afterB004: Data([1])))
+    XCTAssertNotNil(engine.nextGattService(peer))
+    XCTAssertTrue(engine.resolveGattTimeout(peer, values: try XCTUnwrap(engine.peripheralReadValues[peer])))
+    XCTAssertTrue(engine.isResolutionBackedOff(peer, now: start.addingTimeInterval(299)))
+    XCTAssertFalse(engine.isResolutionBackedOff(peer, now: Date().addingTimeInterval(301)))
+  }
+
+  func testMismatchThenValidRpidClearsRejectedBackoff() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = beginServices(engine, count: 2)
+    XCTAssertFalse(engine.shouldReadRpid(peer, afterB004: Data([1])))
+    XCTAssertTrue(engine.isResolutionBackedOff(peer, now: Date()))
+    XCTAssertNotNil(engine.nextGattService(peer))
+    engine.recordGattRpid(peer, value: Data(repeating: 1, count: 17), at: Date())
+    XCTAssertTrue(engine.resolveGattRpid(peer, values: try XCTUnwrap(engine.peripheralReadValues[peer])))
+    XCTAssertFalse(engine.isResolutionBackedOff(peer, now: Date()))
+  }
+
   func testSingleServiceMismatchKeepsRejectedBackoff() {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     let peer = beginServices(engine, count: 1)

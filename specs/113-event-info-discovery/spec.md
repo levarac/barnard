@@ -380,8 +380,10 @@ The discovery and existing peer-resolution paths are independent:
 2. The Central MUST process at most the first four discovered `B001` services
    per connection. It MAY read each service’s `B005` if present, regardless
    of other services’ results or whether it has an event code.
-   Once a service yields a valid RPID, later failures on the same connection
-   MUST preserve the resolved peer and MUST NOT start a resolution backoff.
+   The Central MUST keep the latest resolution backoff deadline across
+   services until a valid RPID clears it, after which later failures on the
+   same connection MUST preserve the resolved peer and MUST NOT start a
+   resolution backoff.
 3. The Central MUST treat a valid payload as an unauthenticated event discovery
    hint containing the name and hash. It MUST NOT synthesize an event-info hint
    from a malformed value, unsupported format version, `Read Not Permitted`, or

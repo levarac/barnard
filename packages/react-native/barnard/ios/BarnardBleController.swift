@@ -718,12 +718,14 @@ final class BarnardBleController: NSObject {
   ) {
     guard peripheralReadValues[id]?.resolved != true else { return }
     let backoffSeconds = recoverable ? resolutionFailureBackoffSeconds : resolutionRejectedBackoffSeconds
-    resolutionBackoffUntil[id] = Date().addingTimeInterval(backoffSeconds)
+    let now = Date()
+    let deadline = max(now.addingTimeInterval(backoffSeconds), resolutionBackoffUntil[id] ?? now)
+    resolutionBackoffUntil[id] = deadline
     var data: [String: Any] = [
       "id": id.uuidString,
       "reason": reason,
       "recoverable": recoverable,
-      "backoffMs": Int(backoffSeconds * 1000),
+      "backoffMs": Int(deadline.timeIntervalSince(now) * 1000),
     ]
     for (key, value) in extra {
       data[key] = value
