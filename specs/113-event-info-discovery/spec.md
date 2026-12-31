@@ -380,10 +380,15 @@ The discovery and existing peer-resolution paths are independent:
 2. The Central MUST process at most the first four discovered `B001` services
    per connection. It MAY read each service’s `B005` if present, regardless
    of other services’ results or whether it has an event code.
-   The Central MUST keep the latest resolution backoff deadline across
-   services until a valid RPID clears it, after which later failures on the
-   same connection MUST preserve the resolved peer and MUST NOT start a
-   resolution backoff.
+   The Central MUST keep the resolution backoff deadline furthest in the
+   future across services. If a later service returns a supported RPID
+   across an ENIN boundary, the Central MUST allow the scheduled 250 ms
+   boundary retry despite that backoff, subject to the existing retry limit.
+   The deadline still applies to ordinary connections and MUST NOT be
+   shortened if the retry fails. Refused services alone MUST NOT bypass
+   backoff. A valid RPID read within one ENIN clears the deadline. Later
+   failures on the same connection MUST preserve the resolved peer and
+   MUST NOT start a resolution backoff.
 3. The Central MUST treat a valid payload as an unauthenticated event discovery
    hint containing the name and hash. It MUST NOT synthesize an event-info hint
    from a malformed value, unsupported format version, `Read Not Permitted`, or
