@@ -65,6 +65,9 @@ class BarnardIdentityModule(reactContext: ReactApplicationContext) :
         promise: Promise,
     ) {
         try {
+            require(enin in 0.0..9007199254740991.0 && enin % 1.0 == 0.0) {
+                "ENIN must be a non-negative safe integer"
+            }
             val proof = BarnardSigning.proveRpidOwnership(
                 getOrCreateDeviceSecret(),
                 eventCode,
