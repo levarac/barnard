@@ -10,6 +10,9 @@ internal object BarnardV2Policy {
         fun hasServer(): Boolean = pending != null || registered != null
 
         @Synchronized
+        fun owns(server: T): Boolean = pending === server || registered === server
+
+        @Synchronized
         fun start(server: T, addService: () -> Boolean): Boolean {
             if (hasServer()) return false
             pending = server

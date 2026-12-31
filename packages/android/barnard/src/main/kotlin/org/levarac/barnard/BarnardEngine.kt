@@ -2162,7 +2162,7 @@ public class BarnardEngine(private val appContext: Context) {
             offset: Int,
             characteristic: BluetoothGattCharacteristic
         ) {
-            if (serviceRegistration.registered !== server) return
+            if (!serviceRegistration.owns(server)) return
 
             when (characteristic.uuid) {
                 rpidCharUuid -> {

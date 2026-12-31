@@ -194,4 +194,17 @@ internal class BarnardGattExchangeTest {
         retry.gattServerCallback.onServiceAdded(BluetoothGatt.GATT_SUCCESS, service)
         assertSame(retry, Shadow.extract<ShadowBluetoothGattServer>(registration.registered as BluetoothGattServer))
     }
+
+    @Test
+    @Config(shadows = [PendingGattServer::class])
+    fun pendingServerAnswersReadButFailedServerCannot() {
+        val server = startWhileAdvertising(firstStart = true)
+        val hash = characteristic("eventCodeHashCharUuid")
+        server.gattServerCallback.onCharacteristicReadRequest(device, 1, 0, hash)
+        assertTrue(server.responses.single().isEmpty())
+
+        server.gattServerCallback.onServiceAdded(BluetoothGatt.GATT_FAILURE, service)
+        server.gattServerCallback.onCharacteristicReadRequest(device, 2, 0, hash)
+        assertTrue(server.responses.size == 1)
+    }
 }

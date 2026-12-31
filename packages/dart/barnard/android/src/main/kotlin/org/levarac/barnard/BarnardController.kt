@@ -1637,7 +1637,7 @@ internal class BarnardController(
             offset: Int,
             characteristic: BluetoothGattCharacteristic
         ) {
-            if (serviceRegistration.registered !== server) return
+            if (!serviceRegistration.owns(server)) return
 
             when (characteristic.uuid) {
                 rpidCharUuid -> {
