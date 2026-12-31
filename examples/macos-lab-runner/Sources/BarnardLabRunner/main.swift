@@ -317,8 +317,8 @@ final class LabRunner {
 // MARK: - Entry point
 
 do {
-  let reporter = try LabReporter(logPath: LabOptions.logPathHint(CommandLine.arguments))
   let options = try LabOptions.parse(Array(CommandLine.arguments.dropFirst()))
+  let reporter = try LabReporter(logPath: options.logPath)
   let runner = LabRunner(options: options, reporter: reporter)
   runner.installSignalHandlers()
   runner.start()

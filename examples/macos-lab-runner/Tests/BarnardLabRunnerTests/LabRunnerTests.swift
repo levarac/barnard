@@ -32,4 +32,20 @@ final class LabRunnerTests: XCTestCase {
     XCTAssertEqual(try String(contentsOf: file), "{\"type\":\"test\"}\n")
     XCTAssertThrowsError(try LabReporter(logPath: file.appendingPathComponent("child").path))
   }
+
+  func testHelpAndInvalidArgumentsLeaveLogIntact() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    try "keep".write(to: file, atomically: true, encoding: .utf8)
+    let products = Bundle(for: LabRunnerTests.self).bundleURL.deletingLastPathComponent()
+    for (flag, status) in [("--help", Int32(0)), ("--invalid", Int32(1))] {
+      let process = Process()
+      process.executableURL = products.appendingPathComponent("BarnardLabRunner")
+      process.arguments = ["--log", file.path, flag]
+      try process.run()
+      process.waitUntilExit()
+      XCTAssertEqual(process.terminationStatus, status)
+      XCTAssertEqual(try String(contentsOf: file), "keep")
+    }
+  }
 }
