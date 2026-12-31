@@ -238,7 +238,8 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - Connection Queue
 
-    private val connectQueue: ArrayDeque<BluetoothDevice> = ArrayDeque()
+    private data class ConnectRequest(val device: BluetoothDevice, val eventInfoOnly: Boolean)
+    private val connectQueue: ArrayDeque<ConnectRequest> = ArrayDeque()
     private val lastConnectAttemptAtMs: MutableMap<String, Long> = mutableMapOf()
     private val resolutionBackoffUntilMs: MutableMap<String, Long> = mutableMapOf()
     private val retryToken = Any()
@@ -270,6 +271,7 @@ public class BarnardEngine(private val appContext: Context) {
         var waitingForEventInfo: Boolean = false,
         var connected: Boolean = false,
         var eventInfoAttempt: Boolean = true,
+        var eventInfoOnly: Boolean = false,
         var detectedDisplayId: ByteArray? = null
     )
 
@@ -1616,33 +1618,34 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - Connection Queue
 
-    private fun enqueueConnect(device: BluetoothDevice) {
+    private fun enqueueConnect(device: BluetoothDevice, eventInfoOnly: Boolean = false) {
         val address = device.address ?: return
         val nowMs = System.currentTimeMillis()
-        if (isResolutionBackedOff(address, nowMs)) {
+        if (!eventInfoOnly && isResolutionBackedOff(address, nowMs)) {
             emitResolutionBackoff(address, nowMs)
             return
         }
-        if (connectQueue.any { it.address == address }) return
+        if (connectQueue.any { it.device.address == address }) return
         if (activeGatt?.device?.address == address) return
 
         if (connectQueue.size >= maxConnectQueue) {
             emitDebug("warn", "connect_queue_full", mapOf("max" to maxConnectQueue))
             return
         }
-        connectQueue.add(device)
+        connectQueue.add(ConnectRequest(device, eventInfoOnly))
         pumpConnectQueue()
     }
 
     @SuppressLint("MissingPermission")
     private fun pumpConnectQueue() {
         if (activeGatt != null) return
-        val device = connectQueue.removeFirstOrNull() ?: return
+        val request = connectQueue.removeFirstOrNull() ?: return
+        val device = request.device
         val nowMs = System.currentTimeMillis()
         val key = device.address ?: ""
         val last = lastConnectAttemptAtMs[key]
         if (last != null && nowMs - last < cooldownPerPeerMs) {
-            connectQueue.add(device)
+            connectQueue.add(request)
             val remainingMs = cooldownPerPeerMs - (nowMs - last)
             mainHandler.postDelayed({ pumpConnectQueue() }, remainingMs + 50)
             return
@@ -1651,12 +1654,17 @@ public class BarnardEngine(private val appContext: Context) {
             emitConstraint("permission_denied", "Missing BLUETOOTH_CONNECT permission", requiredAction = "grant_permission")
             return
         }
-        if (!eventInfoRetryBudget.canConnect(key, nowMs)) {
+        if (!eventInfoRetryBudget.canConnect(key, nowMs) ||
+            (request.eventInfoOnly && !eventInfoRetryBudget.retryDue(key, nowMs))
+        ) {
             pumpConnectQueue()
             return
         }
         lastConnectAttemptAtMs[key] = nowMs
-        peripheralReadValues[key] = GattReadValues(eventInfoAttempt = eventInfoRetryBudget.beginAttempt(key, nowMs))
+        peripheralReadValues[key] = GattReadValues(
+            eventInfoAttempt = eventInfoRetryBudget.beginAttempt(key, nowMs),
+            eventInfoOnly = request.eventInfoOnly,
+        )
 
         val startedAt = android.os.SystemClock.uptimeMillis()
         val gatt =
@@ -1718,6 +1726,7 @@ public class BarnardEngine(private val appContext: Context) {
         extra: Map<String, Any?> = emptyMap()
     ) {
         if (address.isEmpty()) return
+        if (peripheralReadValues[address]?.eventInfoOnly == true) return
         val backoffMs = if (recoverable) resolutionFailureBackoffMs else resolutionRejectedBackoffMs
         // A disconnect error after a refused RPID must not shorten its backoff.
         val now = System.currentTimeMillis()
@@ -1930,8 +1939,7 @@ public class BarnardEngine(private val appContext: Context) {
             if (deadlineMs != null && device != null) {
                 mainHandler.postAtTime({
                     if (isScanning) {
-                        lastConnectAttemptAtMs.remove(address)
-                        enqueueConnect(device)
+                        enqueueConnect(device, eventInfoOnly = true)
                     }
                 }, retryToken, android.os.SystemClock.uptimeMillis() + (deadlineMs - nowMs))
             }
@@ -2009,6 +2017,10 @@ public class BarnardEngine(private val appContext: Context) {
                 }
                 eventCodeHashCharUuid -> {
                     peripheralReadValues[address]?.eventCodeHash = value
+                    if (peripheralReadValues[address]?.eventInfoOnly == true) {
+                        readEventInfoAfterResolution(gatt, svc)
+                        return
+                    }
                     val matches = eventCodeHashMatches(value)
                     emitDebug("trace", "gatt_read_event_code_hash", mapOf(
                         "address" to address,

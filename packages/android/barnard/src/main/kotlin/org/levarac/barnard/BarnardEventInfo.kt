@@ -251,6 +251,10 @@ public class BarnardEventInfoRetryBudget {
     }
 
     @Synchronized
+    internal fun retryDue(peer: String, nowMs: Long): Boolean =
+        canStart(peer, nowMs) && peer in retryAfterMs
+
+    @Synchronized
     internal fun canConnect(peer: String, nowMs: Long): Boolean {
         prune(nowMs)
         return peer !in failedConnections || canStart(peer, nowMs)
