@@ -151,6 +151,12 @@ marks the resolution attempt as failed, cancels the peripheral connection,
 clears per-connection GATT state, releases the active slot, and resumes the
 connect queue.
 
+A per-peer cooldown MUST NOT delay a queued peer that is ready. If all
+queued peers are cooling down, the Central MUST resume at the earliest
+expiry. An unexpected disconnect with a pending GATT read counts as a
+recoverable failure for that peer. An intentional disconnect after completion
+or a boundary crossing does not.
+
 This prevents one stalled iOS CoreBluetooth exchange from permanently blocking
 all later Scan results from reaching GATT resolution.
 

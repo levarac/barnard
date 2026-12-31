@@ -412,7 +412,7 @@ public final class BarnardEngine: NSObject {
   // watchdog releases a hung `activePeripheral` pin after this many seconds.
   private let connectTimeoutSeconds: TimeInterval = 8
   private var connectWatchdog: DispatchWorkItem?
-  private var connectCooldownWorkItem: DispatchWorkItem?
+  private var connectCooldown: (deadline: DispatchTime, work: DispatchWorkItem)?
 
   // MARK: - Central GATT State (per connection)
 
@@ -1332,40 +1332,31 @@ public final class BarnardEngine: NSObject {
   private func pumpConnectQueue() {
     if maxConcurrentConnections <= 0 { return }
     if activePeripheral != nil { return }
-    guard let next = connectQueue.first else { return }
-    let nextId = next.id
-
-    let now = Date()
-    if let last = lastConnectAttemptAt[nextId] {
-      let remaining = cooldownPerPeerSeconds - now.timeIntervalSince(last)
-      if remaining > 0 {
-        connectQueue.removeFirst()
-        connectQueue.append(next)
-        scheduleConnectQueuePump(after: remaining)
-        return
-      }
-    }
-
-    guard let p = peripheralsById[nextId] else {
-      connectQueue.removeFirst()
-      return
-    }
     guard let manager = centralManager else { return }
 
-    connectQueue.removeFirst()
-    guard beginGattAttempt(nextId, eventInfoOnly: next.eventInfoOnly, now: now) else {
-      pumpConnectQueue()
+    while !connectQueue.isEmpty {
+      let now = Date()
+      let next = BarnardV2Policy.nextConnection(
+        in: &connectQueue, now: now, cooldown: cooldownPerPeerSeconds
+      ) { lastConnectAttemptAt[$0.id] }
+      guard let peer = next.peer else {
+        if let wait = next.wait { scheduleConnectQueuePump(after: wait) }
+        return
+      }
+      let nextId = peer.id
+      guard let p = peripheralsById[nextId] else { continue }
+      guard beginGattAttempt(nextId, eventInfoOnly: peer.eventInfoOnly, now: now) else { continue }
+      activePeripheral = p
+      lastConnectAttemptAt[nextId] = now
+
+      b004ReadRetries[nextId] = 0
+
+      p.delegate = self
+      manager.connect(p, options: nil)
+      emitDebug(level: "trace", name: "connect_attempt", data: ["id": nextId.uuidString])
+      armConnectWatchdog(for: nextId)
       return
     }
-    activePeripheral = p
-    lastConnectAttemptAt[nextId] = now
-
-    b004ReadRetries[nextId] = 0
-
-    p.delegate = self
-    manager.connect(p, options: nil)
-    emitDebug(level: "trace", name: "connect_attempt", data: ["id": nextId.uuidString])
-    armConnectWatchdog(for: nextId)
   }
 
   func beginGattAttempt(_ id: UUID, eventInfoOnly: Bool, now: Date) -> Bool {
@@ -1441,19 +1432,21 @@ public final class BarnardEngine: NSObject {
   }
 
   private func scheduleConnectQueuePump(after delay: TimeInterval) {
-    guard connectCooldownWorkItem == nil else { return }
+    let deadline = DispatchTime.now() + delay
+    if let pending = connectCooldown, pending.deadline <= deadline { return }
+    cancelConnectCooldownWorkItem()
     let work = DispatchWorkItem { [weak self] in
       guard let self = self else { return }
-      self.connectCooldownWorkItem = nil
+      self.connectCooldown = nil
       self.pumpConnectQueue()
     }
-    connectCooldownWorkItem = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    connectCooldown = (deadline, work)
+    DispatchQueue.main.asyncAfter(deadline: deadline, execute: work)
   }
 
   private func cancelConnectCooldownWorkItem() {
-    connectCooldownWorkItem?.cancel()
-    connectCooldownWorkItem = nil
+    connectCooldown?.work.cancel()
+    connectCooldown = nil
   }
 
   func isResolutionBackedOff(_ id: UUID, now: Date) -> Bool {

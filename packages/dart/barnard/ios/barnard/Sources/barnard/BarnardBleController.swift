@@ -102,7 +102,7 @@ final class BarnardBleController: NSObject {
   // seconds if the GATT exchange does not reach disconnection or failure.
   private let connectTimeoutSeconds: TimeInterval = 8
   private var connectWatchdog: DispatchWorkItem?
-  private var connectCooldownWorkItem: DispatchWorkItem?
+  private var connectCooldown: (deadline: DispatchTime, work: DispatchWorkItem)?
 
   // MARK: - Central GATT State (per connection)
 
@@ -701,36 +701,30 @@ final class BarnardBleController: NSObject {
   private func pumpConnectQueue() {
     if maxConcurrentConnections <= 0 { return }
     if activePeripheral != nil { return }
-    guard let nextId = connectQueue.first else { return }
-
-    let now = Date()
-    if let last = lastConnectAttemptAt[nextId] {
-      let remaining = cooldownPerPeerSeconds - now.timeIntervalSince(last)
-      if remaining > 0 {
-        connectQueue.removeFirst()
-        connectQueue.append(nextId)
-        scheduleConnectQueuePump(after: remaining)
-        return
-      }
-    }
-
-    guard let p = peripheralsById[nextId] else {
-      connectQueue.removeFirst()
-      return
-    }
     guard let manager = centralManager else { return }
 
-    connectQueue.removeFirst()
-    activePeripheral = p
-    lastConnectAttemptAt[nextId] = now
+    while !connectQueue.isEmpty {
+      let now = Date()
+      let next = BarnardV2Policy.nextConnection(
+        in: &connectQueue, now: now, cooldown: cooldownPerPeerSeconds
+      ) { lastConnectAttemptAt[$0] }
+      guard let nextId = next.peer else {
+        if let wait = next.wait { scheduleConnectQueuePump(after: wait) }
+        return
+      }
+      guard let p = peripheralsById[nextId] else { continue }
+      activePeripheral = p
+      lastConnectAttemptAt[nextId] = now
 
-    peripheralReadValues[nextId] = PeripheralGattValues()
-    b004ReadRetries[nextId] = 0
+      peripheralReadValues[nextId] = PeripheralGattValues()
+      b004ReadRetries[nextId] = 0
 
-    p.delegate = self
-    manager.connect(p, options: nil)
-    emitDebug(level: "trace", name: "connect_attempt", data: ["id": nextId.uuidString])
-    armConnectWatchdog(for: nextId)
+      p.delegate = self
+      manager.connect(p, options: nil)
+      emitDebug(level: "trace", name: "connect_attempt", data: ["id": nextId.uuidString])
+      armConnectWatchdog(for: nextId)
+      return
+    }
   }
 
   private func armConnectWatchdog(for id: UUID) {
@@ -775,19 +769,21 @@ final class BarnardBleController: NSObject {
   }
 
   private func scheduleConnectQueuePump(after delay: TimeInterval) {
-    guard connectCooldownWorkItem == nil else { return }
+    let deadline = DispatchTime.now() + delay
+    if let pending = connectCooldown, pending.deadline <= deadline { return }
+    cancelConnectCooldownWorkItem()
     let work = DispatchWorkItem { [weak self] in
       guard let self = self else { return }
-      self.connectCooldownWorkItem = nil
+      self.connectCooldown = nil
       self.pumpConnectQueue()
     }
-    connectCooldownWorkItem = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    connectCooldown = (deadline, work)
+    DispatchQueue.main.asyncAfter(deadline: deadline, execute: work)
   }
 
   private func cancelConnectCooldownWorkItem() {
-    connectCooldownWorkItem?.cancel()
-    connectCooldownWorkItem = nil
+    connectCooldown?.work.cancel()
+    connectCooldown = nil
   }
 
   private func isResolutionBackedOff(_ id: UUID, now: Date) -> Bool {
@@ -1251,6 +1247,11 @@ extension BarnardBleController: CBCentralManagerDelegate {
     }
     cancelConnectWatchdog()
     let id = peripheral.identifier
+    // finishConnection clears the read state before an intentional disconnect.
+    if peripheralReadValues[id] != nil {
+      markGattResolutionFailed(id, reason: "disconnected", recoverable: true)
+    }
+    b004ReadRetries.removeValue(forKey: id)
     peripheralCharacteristics.removeValue(forKey: id)
     peripheralReadValues.removeValue(forKey: id)
     activePeripheral = nil
