@@ -246,4 +246,15 @@ internal class BarnardGattExchangeTest {
         assertTrue((field("lastConnectAttemptAtMs").get(controller) as Map<*, *>).isEmpty())
         assertNull(field("activeGatt").get(controller))
     }
+
+    @Test
+    @Config(shadows = [PendingGattServer::class])
+    fun failedAdvertiseStartReleasesPendingServer() {
+        startWhileAdvertising(firstStart = true)
+        val callback = field("advertiseCallback").get(controller) as android.bluetooth.le.AdvertiseCallback
+        callback.onStartFailure(android.bluetooth.le.AdvertiseCallback.ADVERTISE_FAILED_INTERNAL_ERROR)
+        val registration = field("serviceRegistration").get(controller) as BarnardV2Policy.ServiceRegistration<*>
+        assertTrue(!registration.hasServer())
+        assertTrue(!field("isAdvertising").getBoolean(controller))
+    }
 }
