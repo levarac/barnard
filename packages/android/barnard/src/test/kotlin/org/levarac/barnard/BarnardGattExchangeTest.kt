@@ -15,8 +15,8 @@ import android.bluetooth.le.ScanRecord
 import android.bluetooth.le.ScanResult
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import java.lang.management.ManagementFactory
 import java.util.UUID
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import org.levarac.barnard.BarnardCrypto.toHex
@@ -293,22 +293,28 @@ internal class BarnardGattExchangeTest {
         assertTrue(received.isEmpty())
     }
 
-    private fun whileBlockedBy(monitor: Any, operation: () -> Unit, check: () -> Unit) {
-        val started = CountDownLatch(1)
-        val task = FutureTask<Unit> {
-            started.countDown()
-            operation()
+    // BLOCKED alone can also mean contention inside Robolectric or another controller lock.
+    private fun awaitBlockedBy(thread: Thread, monitor: Any) {
+        val threads = ManagementFactory.getThreadMXBean()
+        val owner = Thread.currentThread().id
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (thread.isAlive && System.nanoTime() < deadline) {
+            val info = threads.getThreadInfo(thread.id) ?: break
+            val lock = info.lockInfo
+            if (info.threadState == Thread.State.BLOCKED && info.lockOwnerId == owner &&
+                lock?.className == monitor.javaClass.name && lock.identityHashCode == System.identityHashCode(monitor)
+            ) return
+            thread.join(10)
         }
-        val thread = Thread(task)
+        throw AssertionError("Expected ${thread.name} to block on $monitor, got ${threads.getThreadInfo(thread.id)}")
+    }
+
+    private fun whileBlockedBy(monitor: Any, operation: () -> Unit, check: () -> Unit) {
+        val task = FutureTask<Unit> { operation() }
+        val thread = Thread(task).apply { isDaemon = true }
         synchronized(monitor) {
             thread.start()
-            assertTrue(started.await(5, TimeUnit.SECONDS))
-            // Wait for contention or completion, with an upper bound even on a stalled worker.
-            for (i in 1..500) {
-                if (thread.state == Thread.State.BLOCKED || task.isDone) break
-                thread.join(10)
-            }
-            assertEquals(Thread.State.BLOCKED, thread.state)
+            awaitBlockedBy(thread, monitor)
             check()
         }
         task.get(5, TimeUnit.SECONDS)
