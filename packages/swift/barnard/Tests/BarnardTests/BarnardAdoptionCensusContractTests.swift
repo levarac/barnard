@@ -844,6 +844,31 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
     XCTAssertEqual(noPeerTracker.completeWindow(local.windowIndex + 3), .presentSwitchPrompt)
   }
 
+  func testDecisionChecksCredentialExpiryWithinWindow() throws {
+    let vectors = try AdoptionCensusVectors.load()
+    let policy = try domainPolicy(vectors)
+    let observed = try vectors.uint64("expiry_observed_at")
+    let expiry = try vectors.uint64("expiry_valid_until")
+    let input = try candidateInput(
+      vectors, qualified: 4, eligible: 7, observedAt: observed,
+      credentialAuthorityKey: 1, validUntil: expiry
+    )
+    let winner = try BarnardVerifiedCensusCandidate.decodeAndBind(
+      b005Bytes: input.b005Bytes, registryDefinition: input.registryDefinition,
+      observedAtUnixSeconds: observed
+    )
+    XCTAssertEqual(
+      BarnardAdoptionDecision.evaluate(candidates: [winner], domainPolicy: policy, nowUnixSeconds: expiry - 1),
+      .autoAdopt(credentialId: winner.credentialId)
+    )
+    for now in [expiry, try vectors.uint64("expiry_evaluated_at")] {
+      XCTAssertEqual(
+        BarnardAdoptionDecision.evaluate(candidates: [winner], domainPolicy: policy, nowUnixSeconds: now),
+        .requiresChooser(.staleCandidate)
+      )
+    }
+  }
+
   private func domainPolicy(
     _ vectors: AdoptionCensusVectors,
     authorityPublicKey: Data? = nil
@@ -900,7 +925,8 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
     admissionMode: BarnardAdoptionAdmissionMode = .open,
     credentialAuthorityKey: Int,
     censusAuthorityKey: Int = 2,
-    windowIndex: UInt64? = nil
+    windowIndex: UInt64? = nil,
+    validUntil: UInt64 = 10_000
   ) throws -> BoundCandidateInput {
     let credentialAuthority = try authorityKey(vectors, index: credentialAuthorityKey)
     let censusAuthority = try authorityKey(vectors, index: censusAuthorityKey)
@@ -911,7 +937,7 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
       b004AdoptionScopeHash: try vectors.bytes("b004_adoption_scope_hash"),
       displayNameHash: BarnardCrypto.sha256(Data(displayName.utf8)),
       validFromUnixSeconds: 0,
-      validUntilUnixSeconds: 10_000,
+      validUntilUnixSeconds: validUntil,
       censusWindowSeconds: UInt32(try vectors.int("census_window_seconds"))
     )
     let credential = try BarnardAdoptionCredential.decode(

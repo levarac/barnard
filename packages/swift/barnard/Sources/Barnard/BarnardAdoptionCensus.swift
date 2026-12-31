@@ -652,6 +652,7 @@ public struct BarnardVerifiedCensusCandidate: Equatable {
   public let windowIndex: UInt64
   public let qualifiedVoterCount: UInt16
   public let eligibleVoterCount: UInt16
+  fileprivate let validUntilUnixSeconds: UInt64
   public let observedAtUnixSeconds: UInt64
   public let registryVerification: BarnardRegistryVerification
 
@@ -675,6 +676,7 @@ public struct BarnardVerifiedCensusCandidate: Equatable {
     self.windowIndex = census.unsignedBody.windowIndex
     self.qualifiedVoterCount = census.unsignedBody.qualifiedVoterCount
     self.eligibleVoterCount = census.unsignedBody.eligibleVoterCount
+    self.validUntilUnixSeconds = credential.unsignedBody.validUntilUnixSeconds
     self.observedAtUnixSeconds = observedAtUnixSeconds
     self.registryVerification = .verified
   }
@@ -779,6 +781,7 @@ public enum BarnardAdoptionDecision {
     }
     if candidates.contains(where: {
       nowUnixSeconds < $0.observedAtUnixSeconds
+        || nowUnixSeconds >= $0.validUntilUnixSeconds
         || nowUnixSeconds - $0.observedAtUnixSeconds > domainPolicy.maximumCandidateAgeSeconds
     }) {
       return .requiresChooser(.staleCandidate)
