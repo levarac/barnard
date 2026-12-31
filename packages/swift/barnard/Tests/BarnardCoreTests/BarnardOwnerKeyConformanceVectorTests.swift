@@ -124,6 +124,33 @@ final class BarnardOwnerKeyConformanceVectorTests: XCTestCase {
     )
   }
 
+  func testDigestBoundariesAndRetrySignature() throws {
+    let vectors = try loadVectors(named: "secp256k1-ecdsa-v1.txt")
+    let key = try vectors.bytes("private_key_valid")
+    let publicKey = try vectors.bytes("public_key_compressed")
+    for name in ["order", "above_order", "retry"] {
+      let digest = try vectors.bytes("\(name)_hash")
+      let r = try vectors.bytes("\(name)_r")
+      let s = try vectors.bytes("\(name)_s")
+      let v = try vectors.int("\(name)_v")
+      XCTAssertEqual(BarnardCoreSigning.recoverPublicKey(
+        recoveryId: v, r: r, s: s, messageHash32: digest), publicKey, name)
+      XCTAssertEqual(BarnardCoreSigning.pureSwiftRecoverPublicKey(
+        recoveryId: v, r: r, s: s, messageHash32: digest), publicKey, name)
+      // Only the fixture signer can force rejection of the first candidate.
+      if name != "retry" {
+        for signature in [
+          BarnardCoreSigning.signRecoverable(privateKey: key, messageHash32: digest),
+          BarnardCoreSigning.pureSwiftSignRecoverable(privateKey: key, messageHash32: digest)
+        ] {
+          XCTAssertEqual(signature.r, r, name)
+          XCTAssertEqual(signature.s, s, name)
+          XCTAssertEqual(signature.v, v, name)
+        }
+      }
+    }
+  }
+
   func testECDSAProfilePositiveVector() throws {
     let vectors = try loadVectors(named: "secp256k1-ecdsa-v1.txt")
     let signature = BarnardCoreSigning.signRecoverable(

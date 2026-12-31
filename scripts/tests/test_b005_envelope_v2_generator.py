@@ -20,6 +20,69 @@ MODULE_SPEC.loader.exec_module(GENERATOR)
 
 
 class B005EnvelopeVectorGeneratorTest(unittest.TestCase):
+    def test_digest_and_retry_vectors(self):
+        values = GENERATOR.parse_vectors(GENERATOR.SECP_VECTOR)
+        for name, digest in (("order", GENERATOR.N), ("above_order", GENERATOR.N + 1),
+                             ("retry", int(values["message_hash"], 16))):
+            self.assertEqual(values[name + "_hash"], f"{digest:064x}")
+        self.assertNotEqual(values["retry_r"], values["expected_r"])
+        self.assertEqual(GENERATOR.render_profile(), GENERATOR.SECP_VECTOR.read_text())
+
+    def test_regeneration_needs_no_signature_or_certificate_bytes(self):
+        data = json.loads(GENERATOR.FIXTURE.read_text())
+        for name in ("v1", "v2"):
+            data[name].pop("signature", None)
+        data["v2"].pop("delegation_cert", None)
+        self.assertEqual(GENERATOR.render(data).encode(), GENERATOR.TARGET.read_bytes())
+
+    def test_profile_checks_signing_input(self):
+        values = GENERATOR.parse_vectors(GENERATOR.SECP_VECTOR)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.txt"
+            path.write_text(GENERATOR.SECP_VECTOR.read_text().replace(
+                values["private_key_valid"], f"{2:064x}", 1))
+            with mock.patch.object(GENERATOR, "SECP_VECTOR", path):
+                with self.assertRaisesRegex(AssertionError, "profile"):
+                    GENERATOR.validate_ecdsa_profile()
+
+    def test_invalid_fixture_fields_reject_before_recovery(self):
+        for field, value in (("enin_seconds", 0), ("display_name", "\x00" * 58),
+                             ("display_name", "e\u0301" + "x" * 55)):
+            with self.subTest(field=field, value=value):
+                data = json.loads(GENERATOR.FIXTURE.read_text())
+                data["v1"][field] = value
+                with self.assertRaises(AssertionError):
+                    GENERATOR.render(data)
+
+    def test_container_and_window_rejections(self):
+        values = GENERATOR.parse_vectors(GENERATOR.TARGET)
+        for name in ("v1", "v2"):
+            container = bytes.fromhex(values[name + "_container"])
+            for bad, enin, reason in (
+                (b"\x02" + container[1:], 6000000, "format"),
+                (container[:1] + b"\x03" + container[2:], 6000000, "hop"),
+                (container[:-1], 6000000, "length"),
+                (container, 5999989, "window"),
+                (container, 6000002, "window"),
+            ):
+                with self.subTest(name=name, reason=reason):
+                    with mock.patch.object(GENERATOR, "recover_public_key", side_effect=RuntimeError):
+                        with self.assertRaisesRegex(AssertionError, reason):
+                            GENERATOR.verify_container(bad, enin)
+
+    def test_container_signatures_and_lease_edges(self):
+        values = GENERATOR.parse_vectors(GENERATOR.TARGET)
+        for name in ("v1", "v2"):
+            container = bytes.fromhex(values[name + "_container"])
+            for current in (5999990, 6000001):
+                with self.subTest(name=name, current=current):
+                    self.assertEqual(GENERATOR.verify_container(container, current)[0], values["event_id"])
+            for offset in (-1, -65):
+                mutated = bytearray(container)
+                mutated[offset] ^= 1
+                with self.subTest(name=name, offset=offset), self.assertRaises(AssertionError):
+                    GENERATOR.verify_container(bytes(mutated), 6000000)
+
     def test_check_mode_reproduces_committed_vectors(self):
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts/b005-envelope-v2-generator.py"), "--check"],
