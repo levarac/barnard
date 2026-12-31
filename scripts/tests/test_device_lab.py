@@ -46,3 +46,20 @@ class DeviceLab(unittest.TestCase):
         calls = (self.root / "calls").read_text()
         self.assertEqual(calls.count("force-stop"), 2)
         self.assertNotIn("reconnect", calls)
+
+    def test_marker_arrives_after_instrumentation(self):
+        adb = self.executable("adb", """
+case "$*" in
+  devices) printf 'adv device\\nscan device\\n' ;;
+  "-s adv logcat -v"*) echo BARNARD_SELF_DISPLAY_ID=1234abcd; echo BARNARD_ADVERTISING=true ;;
+  "-s adv shell am instrument"*) exec sleep 10 ;;
+  "-s scan logcat -v"*)
+    until [ -f "$OUTPUT_DIR/done" ]; do sleep 0.05; done
+    sleep 0.25
+    echo BARNARD_SCAN_FOUND=true ;;
+  "-s scan shell am instrument"*) echo 'OK (1 test)'; touch "$OUTPUT_DIR/done" ;;
+esac
+""")
+        result = self.loop(GRADLEW=self.executable("build", "exit 0"), ADB=adb)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("RESULT=PASS", result.stdout)
