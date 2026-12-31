@@ -44,3 +44,12 @@ class ScanTools(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.probe(error), 1)
         for message in ("Write Not Permitted", "CBATTErrorDomain Code=3", "ATT error 0x03"):
             self.assertEqual(await self.probe(BleakError(message)), 0)
+
+    async def test_refused_display_id_needs_an_unjoined_peer(self):
+        refused = BleakError("Read Not Permitted")
+        for display_id, event_hash, expected in (
+            (refused, b"", 0), (refused, b"12345678", 1), (refused, OSError(), 1),
+            (BleakError("Unreachable"), b"", 1), (b"1234", b"12345678", 0),
+        ):
+            reads = [b"rpid", display_id, event_hash]
+            self.assertEqual(await self.probe(BleakError("Write Not Permitted"), reads), expected)
