@@ -1539,15 +1539,14 @@ public final class BarnardEngine: NSObject {
         return
       }
       let detectedDisplayId = values.detectedDisplayId?.hexString
-      emitDetection(
-        timestamp: completedAt,
-        rssi: rssi,
-        payload: rpidData,
-        detectedDisplayId: detectedDisplayId,
-        debugLocalName: lastDiscoveryNameById[id]
-      )
-
-      if rpidData.count == 17 {
+      if BarnardV2Policy.isSupportedRpid(rpidData) {
+        emitDetection(
+          timestamp: completedAt,
+          rssi: rssi,
+          payload: rpidData,
+          detectedDisplayId: detectedDisplayId,
+          debugLocalName: lastDiscoveryNameById[id]
+        )
         knownPeers[id] = KnownPeer(
           rpid: rpidData,
           enin: peerEnin,
@@ -1555,6 +1554,10 @@ public final class BarnardEngine: NSObject {
           debugLocalName: lastDiscoveryNameById[id]
         )
         resolutionBackoffUntil.removeValue(forKey: id)
+      } else if rpidData.count != 17 {
+        emitDebug(level: "warn", name: "payload_invalid_length", data: ["length": rpidData.count])
+      } else {
+        emitDebug(level: "warn", name: "payload_unsupported_version", data: ["formatVersion": Int(rpidData[0])])
       }
     }
 
@@ -1771,15 +1774,7 @@ public final class BarnardEngine: NSObject {
     detectedDisplayId: String?,
     debugLocalName: String? = nil
   ) {
-    guard payload.count == 17 else {
-      emitDebug(level: "warn", name: "payload_invalid_length", data: ["length": payload.count])
-      return
-    }
     let version = Int(payload[0])
-    if version != 1 {
-      emitDebug(level: "warn", name: "payload_unsupported_version", data: ["formatVersion": version])
-      return
-    }
 
     // Atomic snapshot: use the observation timestamp for both reporterRpid
     // and enin, so they always agree across ENIN boundaries.

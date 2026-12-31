@@ -653,15 +653,7 @@ internal class BarnardController(
         detectedDisplayIdHex: String?,
         debugLocalName: String? = null
     ) {
-        if (payloadBytes.size != 17) {
-            emitDebug("warn", "payload_invalid_length", mapOf("length" to payloadBytes.size))
-            return
-        }
         val version = payloadBytes[0].toInt() and 0xFF
-        if (version != 1) {
-            emitDebug("warn", "payload_unsupported_version", mapOf("formatVersion" to version))
-            return
-        }
 
         val reporterPayload = computePayload(timestampMs)
         // ENIN fits comfortably in Int32 for the next ~40 000 years, so
@@ -1421,13 +1413,17 @@ internal class BarnardController(
                     return
                 }
                 val detectedDisplayIdHex = values.detectedDisplayId?.toHex()
-                emitDetection(completedAtMs, rssi, rpidData, detectedDisplayIdHex, lastDiscoveryNameById[address])
+                if (BarnardV2Policy.isSupportedRpid(rpidData)) {
+                    emitDetection(completedAtMs, rssi, rpidData, detectedDisplayIdHex, lastDiscoveryNameById[address])
+                    knownPeers[address] = KnownPeer(rpidData, stablePeerEnin.toLong(), detectedDisplayIdHex)
+                } else if (rpidData.size != 17) {
+                    emitDebug("warn", "payload_invalid_length", mapOf("length" to rpidData.size))
+                } else {
+                    val version = rpidData[0].toInt() and 0xFF
+                    emitDebug("warn", "payload_unsupported_version", mapOf("formatVersion" to version))
+                }
                 resolutionBackoffUntilMs.remove(address)
                 boundaryRetryBudget.clear(address)
-
-                if (rpidData.size == 17) {
-                    knownPeers[address] = KnownPeer(rpidData, stablePeerEnin.toLong(), detectedDisplayIdHex)
-                }
             }
 
             finishConnection(gatt)

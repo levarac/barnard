@@ -1,6 +1,9 @@
 package org.levarac.barnard
 
 internal object BarnardV2Policy {
+    fun isSupportedRpid(payload: ByteArray): Boolean =
+        payload.size == 17 && payload[0].toInt() == 1
+
     fun shouldServeGattDisplayId(eventCode: String?): Boolean {
         return !eventCode.isNullOrEmpty()
     }

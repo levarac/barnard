@@ -6,6 +6,18 @@ import kotlin.test.assertTrue
 
 internal class BarnardV2PolicyTest {
     @Test
+    fun onlySupportedRpidCanBecomeKnownPeer() {
+        val rpid = ByteArray(17)
+        rpid[0] = 2
+        assertFalse(BarnardV2Policy.isSupportedRpid(rpid))
+        rpid[0] = 1
+        assertTrue(BarnardV2Policy.isSupportedRpid(rpid))
+        assertFalse(BarnardV2Policy.isSupportedRpid(rpid.copyOf(16)))
+        assertFalse(BarnardV2Policy.isSupportedRpid(rpid.copyOf(18)))
+        assertFalse(BarnardV2Policy.isSupportedRpid(byteArrayOf()))
+    }
+
+    @Test
     fun shouldServeGattDisplayId_onlyWhenJoinedToEvent() {
         assertFalse(BarnardV2Policy.shouldServeGattDisplayId(null))
         assertFalse(BarnardV2Policy.shouldServeGattDisplayId(""))
