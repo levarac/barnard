@@ -1121,6 +1121,7 @@ extension BarnardBleController: CBCentralManagerDelegate {
     advertisementData: [String: Any],
     rssi RSSI: NSNumber
   ) {
+    guard isScanning else { return }
     let rssi = RSSI.intValue
     guard isUsableRssi(rssi) else {
       emitDebug(level: "trace", name: "ble_discovery_rssi_unavailable", data: [
@@ -1237,6 +1238,8 @@ extension BarnardBleController: CBCentralManagerDelegate {
 
 extension BarnardBleController: CBPeripheralDelegate {
   func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+    guard activePeripheral === peripheral, activeDidConnect,
+          peripheralReadValues[peripheral.identifier] != nil else { return }
     if let error = error {
       markGattResolutionFailed(
         peripheral.identifier,
@@ -1259,6 +1262,8 @@ extension BarnardBleController: CBPeripheralDelegate {
   }
 
   func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+    guard activePeripheral === peripheral, activeDidConnect,
+          peripheralReadValues[peripheral.identifier] != nil else { return }
     if let error = error {
       markGattResolutionFailed(
         peripheral.identifier,
@@ -1275,7 +1280,8 @@ extension BarnardBleController: CBPeripheralDelegate {
 
   func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
     let id = peripheral.identifier
-    guard activePeripheral === peripheral, peripheralReadValues[id] != nil else { return }
+    guard activePeripheral === peripheral, activeDidConnect, peripheralReadValues[id] != nil,
+          peripheralCharacteristics[id]?[characteristic.uuid] === characteristic else { return }
     if characteristic.uuid == displayIdCharacteristicUUID, peripheralReadValues[id]?.rpid == nil { return }
 
     // v2: B003 failure keeps detection flow alive (null detectedDisplayId).
@@ -1426,7 +1432,7 @@ extension BarnardBleController: CBPeripheralManagerDelegate {
   }
 
   func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) {
-    if let error = error {
+    if isAdvertising, let error = error {
       emitError(code: "advertise_failed", message: error.localizedDescription, recoverable: true)
       isAdvertising = false
       emitState(reasonCode: "advertise_failed")

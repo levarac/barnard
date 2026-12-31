@@ -418,6 +418,83 @@ final class BarnardEngineGattTests: XCTestCase {
     engine.stopScan()
   }
 
+  func testStopAndRestartDuringDetectionDoesNotCacheRetiredPeer() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.startScanInternal(state: .poweredOn) {}
+    defer { engine.stopScan() }
+    let peer = UUID()
+    let now = Date()
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+    var detections = 0
+    engine.onDebugEvent = { event in
+      if event.name == "gatt_event_info_unavailable" { XCTFail("Retry after restart") }
+    }
+    engine.onEvent = { [unowned engine] event in
+      if case .detection = event {
+        detections += 1
+        engine.stopScan()
+        engine.startScanInternal(state: .poweredOn) {}
+      }
+      if case .rssiUpdate = event { XCTFail("The previous Scan populated the new peer cache") }
+    }
+    engine.recordGattRpid(peer, value: Data(repeating: 1, count: 17), at: now)
+    engine.endGattAttempt(peer, now: now)
+    XCTAssertEqual(detections, 1)
+    engine.emitRssiUpdate(peripheralId: peer, rssi: -50, timestamp: now)
+  }
+
+  func testStopDuringDisplayIdTimeoutDiscardsPendingDetection() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.startScanInternal(state: .poweredOn) {}
+    var stopped = false
+    engine.onDebugEvent = { [unowned engine] event in
+      if event.name == "gatt_b003_read_failed" {
+        engine.stopScan()
+        stopped = true
+      }
+    }
+    engine.onEvent = { if case .detection = $0 { XCTFail("Detection after stop") } }
+    let values = BarnardEngine.PeripheralGattValues(
+      rpid: Data(repeating: 1, count: 17), waitingForDisplayId: true
+    )
+    XCTAssertTrue(engine.resolveGattTimeout(UUID(), values: values))
+    XCTAssertTrue(stopped)
+  }
+
+  func testStopDuringB004ResultDoesNotRestoreBackoff() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.startScanInternal(state: .poweredOn) {}
+    let peer = UUID()
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: Date()))
+    engine.onDebugEvent = { [unowned engine] event in
+      if event.name == "gatt_read_event_code_hash" { engine.stopScan() }
+    }
+    XCTAssertFalse(engine.shouldReadRpid(peer, afterB004: Data([1])))
+    XCTAssertNil(engine.peripheralReadValues[peer])
+    XCTAssertFalse(engine.isResolutionBackedOff(peer, now: Date()))
+  }
+
+  func testStopDuringB005DebugEventDiscardsPendingHint() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.startScanInternal(state: .poweredOn) {}
+    let hash = BarnardCrypto.computeEventCodeHash("hall")
+    let payload = try BarnardEventInfoCodec.serialize(
+      eventCode: "hall", eventDisplayName: "Hall", b004EventCodeHash: hash
+    )
+    var stopped = false
+    engine.onDebugEvent = { [unowned engine] event in
+      if event.name == "gatt_event_info_hint" {
+        engine.stopScan()
+        stopped = true
+      }
+    }
+    engine.onEvent = { if case .eventInfoHint = $0 { XCTFail("Hint after stop") } }
+    engine.processEventInfoValue(
+      peripheralId: UUID(), value: payload, b004EventCodeHash: hash, receivedAtUnixSeconds: 100
+    )
+    XCTAssertTrue(stopped)
+  }
+
   func testDisconnectDuringDisplayIdReadReportsRpidOnce() throws {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     engine.startScanInternal(state: .poweredOn) {}

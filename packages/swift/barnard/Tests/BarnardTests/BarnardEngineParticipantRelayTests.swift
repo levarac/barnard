@@ -1,5 +1,6 @@
 // Use of this source code is governed by a BSD-style license.
 
+import CoreBluetooth
 import Foundation
 import XCTest
 import BarnardCore
@@ -202,6 +203,39 @@ final class BarnardEngineParticipantRelayTests: XCTestCase {
 
     // The tick interval must actually bound the overshoot it claims to.
     XCTAssertLessThan(BarnardEngine.relayTimerIntervalMilliseconds, BarnardEngine.relayDecisionBoundaryMilliseconds)
+  }
+
+  func testStopAndRestartDuringEnvelopeDeliveryDoesNotRestartRelay() throws {
+    let h = harness()
+    let engine = h.engine
+    engine.startScanInternal(state: .poweredOn) {}
+    defer { engine.stopScan() }
+    var deliveries = 0
+    engine.onEvent = { [unowned engine] event in
+      if case .eventInfoEnvelopeV2 = event {
+        deliveries += 1
+        engine.stopScan()
+        engine.startScanInternal(state: .poweredOn) {}
+      }
+    }
+    feed(h, try vectorContainer(hop: 0), peer: 1)
+    XCTAssertEqual(deliveries, 1)
+    XCTAssertFalse(engine.relayTimerIsScheduled)
+  }
+
+  func testStopAdvertiseDuringEnvelopeDeliveryKeepsRelayStopped() throws {
+    let h = harness()
+    let engine = h.engine
+    var deliveries = 0
+    engine.onEvent = { [unowned engine] event in
+      if case .eventInfoEnvelopeV2 = event {
+        deliveries += 1
+        engine.stopAdvertise()
+      }
+    }
+    feed(h, try vectorContainer(hop: 0), peer: 1)
+    XCTAssertEqual(deliveries, 1)
+    XCTAssertFalse(engine.relayTimerIsScheduled)
   }
 
   func testStoppingScanDisarmsTheEnginesTimer() throws {
