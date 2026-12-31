@@ -213,6 +213,45 @@ final class BarnardEngineGattTests: XCTestCase {
     XCTAssertNil(engine.peripheralReadValues[peer])
   }
 
+  func testInterruptedDisplayIdRetriesOnlyEventInfoAfterBackoff() {
+    for timeout in [false, true] {
+      let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+      let peer = UUID()
+      let now = Date()
+      XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+      engine.recordGattRpid(peer, value: Data(repeating: 1, count: 17), at: now)
+      var retries = 0
+      engine.onDebugEvent = { if $0.name == "gatt_event_info_unavailable" { retries += 1 } }
+      if timeout {
+        engine.handleGattTimeout(peer, retryEventInfo: {
+          _ = engine.eventInfoRetry(peer, reason: "timeout", now: now) { _ in }
+        }, retryBoundary: { XCTFail("Unexpected boundary") }, finish: { XCTFail("Missing B005 retry") })
+      } else {
+        engine.endGattAttempt(peer, now: now)
+      }
+      XCTAssertEqual(retries, 1)
+      XCTAssertFalse(engine.beginGattAttempt(peer, eventInfoOnly: true, now: now.addingTimeInterval(29)))
+      XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: true, now: now.addingTimeInterval(30)))
+      XCTAssertTrue(engine.beginEventInfoRead(peer, available: true))
+      XCTAssertNil(engine.eventInfoRetry(peer, reason: "timeout", now: now.addingTimeInterval(30)) { _ in })
+    }
+  }
+
+  func testDisplayIdTimeoutAcrossEninReleasesUnreadAttempt() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = UUID()
+    let now = Date()
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+    let values = BarnardEngine.PeripheralGattValues(
+      rpid: Data(repeating: 1, count: 17),
+      rpidReadStartedAt: Date(timeIntervalSince1970: 1799),
+      rpidReadCompletedAt: Date(timeIntervalSince1970: 1800),
+      waitingForDisplayId: true, eventInfoAttempt: true
+    )
+    XCTAssertFalse(engine.resolveGattTimeout(peer, values: values))
+    XCTAssertTrue(engine.eventInfoRetryBudget.canStart(peer, now: now.timeIntervalSince1970))
+  }
+
   func testLateDisplayIdCannotResolveTheSameRpidAgain() {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     let peer = UUID()

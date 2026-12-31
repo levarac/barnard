@@ -501,6 +501,10 @@ new stable identifier to compensate for the absence of the code.
   MUST NOT be retried automatically within that session. Backoff MUST NOT
   increase beyond 30 seconds for B005, and no third connection or read attempt
   is permitted.
+- If a disconnect or timeout interrupts B003 after B002 succeeds, schedule
+  the remaining B005 retry after the same 30-second backoff. If B002 crossed
+  an ENIN boundary, release the unread B005 attempt for the fresh exchange
+  and do not schedule a separate B005 retry.
 - Stopping Scan, stopping discovery, resetting the engine, disabling
   Bluetooth, disconnecting the Peripheral, or reaching the eight-second
   timeout MUST cancel pending B005 work, clear its per-connection state, and

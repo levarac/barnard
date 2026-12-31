@@ -517,6 +517,7 @@ internal class BarnardGattExchangeTest {
 
     @Suppress("UNCHECKED_CAST")
     private fun checkDisplayIdDisconnect(status: Int) {
+        field("isScanning").setBoolean(controller, true)
         val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
         val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
         val pending = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
@@ -536,11 +537,13 @@ internal class BarnardGattExchangeTest {
         assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
         assertNull(detections.single().detectedDisplayId)
         assertNull((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
+        checkEventInfoRetryAfterDisplayId()
     }
 
     @Test
     @Suppress("UNCHECKED_CAST")
     fun displayIdTimeoutKeepsDetectionAndFreesSlotAtOriginalDeadline() {
+        field("isScanning").setBoolean(controller, true)
         val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
         val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
         val pending = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
@@ -562,6 +565,28 @@ internal class BarnardGattExchangeTest {
         assertTrue(reads.isEmpty())
         assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
         assertNull(detections.single().detectedDisplayId)
+        checkEventInfoRetryAfterDisplayId()
+    }
+
+    private fun checkEventInfoRetryAfterDisplayId() {
+        val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        main.idleFor(29, TimeUnit.SECONDS)
+        assertNull(field("activeGatt").get(controller))
+        // Advance the wall-clock budget separately from the Handler clock.
+        val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
+        assertTrue(budget.retryDue(device.address, System.currentTimeMillis() + 30_000))
+        budget.clear(device.address)
+        budget.recordRecoverableFailure(device.address, System.currentTimeMillis() - 30_000)
+        main.idleFor(1, TimeUnit.SECONDS)
+        val pending = checkNotNull((field("peripheralReadValues").get(controller) as Map<*, *>)[device.address])
+        assertTrue(pending.javaClass.getDeclaredField("eventInfoOnly").apply { isAccessible = true }.getBoolean(pending))
+    }
+
+    @Test
+    fun disconnectDuringDisplayIdAcrossEninReleasesUnreadAttempt() {
+        checkBoundaryRetry {
+            callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        }
     }
 
     @Test
@@ -582,8 +607,15 @@ internal class BarnardGattExchangeTest {
     }
 
     @Test
-    @Suppress("UNCHECKED_CAST")
     fun boundaryRetryCanReadEventInfoAndRetainsPreviousFailure() {
+        checkBoundaryRetry {
+            callback.onCharacteristicRead(gatt, characteristic("displayIdCharUuid").apply { setValue(ByteArray(4)) }, BluetoothGatt.GATT_SUCCESS)
+            assertTrue((field("pendingBoundaryRetryDevices").get(controller) as Map<*, *>).containsKey(device.address))
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun checkBoundaryRetry(complete: () -> Unit) {
         rejectRead("eventInfoCharUuid")
         val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
         val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
@@ -591,13 +623,13 @@ internal class BarnardGattExchangeTest {
         values.getDeclaredField("rpid").apply { isAccessible = true }.set(pending, ByteArray(17) { 1 })
         values.getDeclaredField("rpidReadStartedAtMs").apply { isAccessible = true }.set(pending, 1_799_000L)
         values.getDeclaredField("rpidReadCompletedAtMs").apply { isAccessible = true }.set(pending, 1_800_000L)
+        values.getDeclaredField("waitingForDisplayId").apply { isAccessible = true }.setBoolean(pending, true)
         reads[device.address] = pending
         val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
         val now = System.currentTimeMillis()
         budget.recordRecoverableFailure(device.address, now - 31_000)
         assertTrue(budget.beginAttempt(device.address, now))
-        callback.onCharacteristicRead(gatt, characteristic("displayIdCharUuid").apply { setValue(ByteArray(4)) }, BluetoothGatt.GATT_SUCCESS)
-        assertTrue((field("pendingBoundaryRetryDevices").get(controller) as Map<*, *>).containsKey(device.address))
+        complete()
         assertTrue(budget.beginAttempt(device.address, now + 1_000))
         budget.recordSuccessfulAttempt(device.address, now + 1_000)
         assertTrue(!budget.canStart(device.address, now + 60_000))

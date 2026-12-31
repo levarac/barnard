@@ -1422,6 +1422,8 @@ public final class BarnardEngine: NSObject {
       retryEventInfo()
     } else if let values = peripheralReadValues[id], !resolveGattTimeout(id, values: values) {
       retryBoundary()
+    } else if let values = peripheralReadValues[id], values.waitingForDisplayId, values.eventInfoAttempt {
+      retryEventInfo()
     } else {
       finish()
     }
@@ -1430,7 +1432,7 @@ public final class BarnardEngine: NSObject {
   func resolveGattTimeout(_ id: UUID, values: PeripheralGattValues) -> Bool {
     if values.waitingForDisplayId {
       emitDebug(level: "warn", name: "gatt_b003_read_failed", data: ["id": id.uuidString, "reason": "timeout"])
-      return resolveGattRpid(id, values: values, timedOut: true)
+      return resolveGattRpid(id, values: values)
     }
     // B005 shares the deadline and cannot change an already resolved or refused RPID.
     if values.rpid == nil {
@@ -1601,7 +1603,7 @@ public final class BarnardEngine: NSObject {
   }
 
   // A read spanning two ENINs needs a fresh exchange.
-  func resolveGattRpid(_ id: UUID, values: PeripheralGattValues, timedOut: Bool = false) -> Bool {
+  func resolveGattRpid(_ id: UUID, values: PeripheralGattValues) -> Bool {
     if let rpidData = values.rpid {
       let rssi = discoveredRssi[id] ?? 0
       let completedAt = values.rpidReadCompletedAt ?? Date()
@@ -1613,7 +1615,7 @@ public final class BarnardEngine: NSObject {
         beaconChain: beaconChain
       ) else {
         // A fresh ENIN requires another exchange before B005 can be read.
-        if !timedOut && values.eventInfoAttempt { eventInfoRetryBudget.releaseUnreadAttempt(id) }
+        if values.eventInfoAttempt { eventInfoRetryBudget.releaseUnreadAttempt(id) }
         emitDebug(level: "warn", name: "gatt_rpid_read_crossed_enin_boundary", data: [
           "id": id.uuidString,
           "startedAt": (values.rpidReadStartedAt ?? completedAt).timeIntervalSince1970,
@@ -1670,11 +1672,15 @@ public final class BarnardEngine: NSObject {
   }
 
   private func retryEventInfoRead(for peripheral: CBPeripheral, reason: String) {
-    let retry = eventInfoRetry(peripheral.identifier, reason: reason, now: Date()) { [weak self, weak peripheral] only in
-      guard let peripheral else { return }
-      self?.enqueueConnect(peripheral, eventInfoOnly: only)
-    }
+    scheduleEventInfoRetry(peripheral.identifier, reason: reason, now: Date())
     finishConnection(peripheral)
+  }
+
+  private func scheduleEventInfoRetry(_ id: UUID, reason: String, now: Date) {
+    let retry = eventInfoRetry(id, reason: reason, now: now) { [weak self] only in
+      guard let self, let peripheral = self.peripheralsById[id] else { return }
+      self.enqueueConnect(peripheral, eventInfoOnly: only)
+    }
     if let retry {
       DispatchQueue.main.asyncAfter(deadline: .now() + retry.delay, execute: retry.work)
     }
@@ -1694,8 +1700,9 @@ public final class BarnardEngine: NSObject {
   func endGattAttempt(_ id: UUID, now: Date = Date()) {
     guard let values = peripheralReadValues[id] else { return }
     if values.waitingForDisplayId {
-      if !resolveGattRpid(id, values: values, timedOut: true),
-         let peripheral = activePeripheral, peripheral.identifier == id {
+      if resolveGattRpid(id, values: values) {
+        if values.eventInfoAttempt { scheduleEventInfoRetry(id, reason: "disconnected", now: now) }
+      } else if let peripheral = activePeripheral, peripheral.identifier == id {
         lastConnectAttemptAt.removeValue(forKey: id)
         pendingBoundaryRetryPeripherals[id] = peripheral
       }
