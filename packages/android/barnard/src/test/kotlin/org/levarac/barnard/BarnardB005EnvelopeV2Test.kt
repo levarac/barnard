@@ -891,7 +891,9 @@ class BarnardB005EnvelopeV2Test {
             0xbf.toByte(), 0xd2.toByte(), 0x5e, 0x8c.toByte(), 0xd0.toByte(), 0x36, 0x41, 0x40,
         )
         val r = ByteArray(31) + byteArrayOf(1)
-        val acceptingKey = ByteArray(33) { 7 }
+        val acceptingKey = ByteArray(33) { 1 } // first synthetic authority
+        val low = buildSyntheticContainer(1, r + r + byteArrayOf(0))
+        assertNotNull(BarnardB005EnvelopeV2.verify(low, 1000, AlwaysAcceptingRecoverer(acceptingKey)))
         val signature = r + highS + byteArrayOf(0)
         val container = buildSyntheticContainer(1, signature)
         assertNull(BarnardB005EnvelopeV2.verify(container, 1000, AlwaysAcceptingRecoverer(acceptingKey)))
@@ -917,10 +919,21 @@ class BarnardB005EnvelopeV2Test {
         // Certificate signature is the last 64 bytes of the cert byte range (COSE_Sign1 bstr .size 64).
         val sigStart = certEnd - 64
         val r = ByteArray(31) + byteArrayOf(1)
+        val authority = hex(v("authority_public_key"))
+        val delegate = hex(v("v2_delegate_public_key"))
+        val outerR = envelope.copyOfRange(envelope.size - 65, envelope.size - 33)
+        val recoverer = object : BarnardB005PublicKeyRecovering {
+            override fun isValidCompressedKey(key: ByteArray) = true
+            override fun recover(recoveryId: Int, r: ByteArray, s: ByteArray, digest: ByteArray) =
+                if (r.contentEquals(outerR)) delegate else authority
+        }
         r.copyInto(envelope, sigStart)
+        r.copyInto(envelope, sigStart + 32)
+        val low = checkNotNull(BarnardB005EnvelopeV2.encodeContainer(1, envelope))
+        assertNotNull(BarnardB005EnvelopeV2.verify(low, 6_000_000, recoverer))
         highS.copyInto(envelope, sigStart + 32)
         val container = BarnardB005EnvelopeV2.encodeContainer(1, envelope) ?: error("container build failed")
-        assertNull(BarnardB005EnvelopeV2.verify(container, 6_000_000, AlwaysAcceptingRecoverer(ByteArray(33) { 7 })))
+        assertNull(BarnardB005EnvelopeV2.verify(container, 6_000_000, recoverer))
     }
 
     // --- CBOR builder overflow (P2) ---
