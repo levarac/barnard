@@ -68,6 +68,9 @@ export class BarnardIdentity {
     eventIdHashHex: string,
     challengeHex?: string
   ): Promise<RpidOwnershipProof> {
+    if (!Number.isSafeInteger(enin) || enin < 0) {
+      throw new RangeError('ENIN must be a non-negative safe integer');
+    }
     requireHex(eventIdHashHex, 'eventIdHashHex');
     if (eventIdHashHex.length !== 64) throw new RangeError('Expected a 32-byte event ID hash');
     if (challengeHex != null) {

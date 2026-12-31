@@ -189,3 +189,11 @@ it('requires a four-byte hex display ID', async () => {
   }
   expect(nativeModule.proveKeyBinding).not.toHaveBeenCalled();
 });
+
+it('requires an exact non-negative ENIN', async () => {
+  const { BarnardIdentity, nativeModule } = setup();
+  for (const value of [-1, 1.5, NaN, Infinity, 2 ** 53]) {
+    await expect(new BarnardIdentity().proveRpidOwnership('event', value, '00'.repeat(32))).rejects.toThrow();
+  }
+  expect(nativeModule.proveRpidOwnership).not.toHaveBeenCalled();
+});

@@ -51,6 +51,10 @@ class BarnardIdentity: NSObject {
     resolve: RCTPromiseResolveBlock,
     reject: RCTPromiseRejectBlock
   ) {
+    guard let interval = UInt64(exactly: enin.doubleValue), interval <= 9_007_199_254_740_991 else {
+      reject("E_PROVE_RPID_OWNERSHIP", "ENIN must be a non-negative safe integer", nil)
+      return
+    }
     guard eventIdHashHex.utf8.count == 64, isHex(eventIdHashHex),
           (challengeHex?.utf8.count ?? 0) <= 2 * 0xffff,
           challengeHex.map(isHex) ?? true else {
@@ -61,7 +65,7 @@ class BarnardIdentity: NSObject {
       deviceSecret: getOrCreateDeviceSecret(),
       eventCode: eventCode,
       eventIdHash: hexToBytes(eventIdHashHex),
-      enin: enin.uint64Value,
+      enin: interval,
       challenge: challengeHex.map { hexToBytes($0) }
     )
     resolve([
