@@ -77,6 +77,20 @@ Add Bluetooth usage-description strings to the host app `ios/Runner/Info.plist`:
 <string>This app uses Bluetooth to advertise to nearby devices.</string>
 ```
 
+By default, `GeneratedPluginRegistrant` registers Barnard with `UserDefaults`.
+To supply a custom store, import `barnard` in `AppDelegate.swift` and replace
+the generated registration call in `didInitializeImplicitFlutterEngine(_:)`
+with manual registration for all plugins. Register Barnard once per engine
+with your `BarnardCoreKeyStorage` instance and register the other plugins
+separately. Running the generated registrant as well would register Barnard
+twice.
+
+```swift
+if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "BarnardPlugin") {
+  BarnardPlugin.register(with: registrar, keyStorage: store)
+}
+```
+
 Barnard does not initialize CoreBluetooth during plugin registration. The iOS Bluetooth permission dialog can only be triggered by an explicit app action such as `requestPermissions()`, `startScan()`, `startAdvertise()`, or `startAuto()`.
 
 Barnard does not require iOS Local Network permission. If a debug run shows a "Find Devices on Local Networks" dialog, that is from development tooling such as Flutter VM Service discovery, not Barnard BLE registration.

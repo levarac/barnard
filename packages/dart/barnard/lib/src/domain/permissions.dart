@@ -54,6 +54,11 @@ class BarnardPermissionStatus {
   bool get hasBlockedPermissions => blockedPermissions.isNotEmpty;
 }
 
+/// On Android, a permission can be reported as denied before the first
+/// request. Do not infer that the user refused it. Neither notDetermined
+/// nor unknown indicates refusal. Explain restrictions and unsupported
+/// permissions separately. Offer a prompt only for permissions listed in
+/// requestablePermissions.
 enum BarnardPermissionDecision {
   granted,
   denied,

@@ -47,7 +47,7 @@ final class BarnardBleController: NSObject {
 
   // MARK: - Components
 
-  private let rpid = BarnardRpidGenerator()
+  private let rpid: BarnardRpidGenerator
 
   // MARK: - BLE Managers
 
@@ -211,7 +211,8 @@ final class BarnardBleController: NSObject {
 
   // MARK: - Initialization
 
-  override init() {
+  init(keyStorage: any BarnardCoreKeyStorage) {
+    rpid = BarnardRpidGenerator(keyStorage: keyStorage)
     let eventsHandler = BarnardStreamHandler()
     let debugHandler = BarnardStreamHandler()
     eventsStreamHandler = eventsHandler

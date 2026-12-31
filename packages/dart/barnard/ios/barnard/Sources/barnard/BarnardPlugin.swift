@@ -2,11 +2,29 @@ import Flutter
 import Foundation
 
 public final class BarnardPlugin: NSObject, FlutterPlugin {
-  private let controller = BarnardBleController()
-  private let identityController = BarnardIdentityController()
+  private let controller: BarnardBleController
+  private let identityController: BarnardIdentityController
+
+  public override convenience init() {
+    self.init(keyStorage: BarnardUserDefaultsKeyStorage())
+  }
+
+  private init(keyStorage: any BarnardCoreKeyStorage) {
+    controller = BarnardBleController(keyStorage: keyStorage)
+    identityController = BarnardIdentityController(keyStorage: keyStorage)
+    super.init()
+  }
 
   public static func register(with registrar: FlutterPluginRegistrar) {
-    let instance = BarnardPlugin()
+    register(with: registrar, keyStorage: BarnardUserDefaultsKeyStorage())
+  }
+
+  /// Register once with the host's protected store for both sensing and signing.
+  public static func register(
+    with registrar: FlutterPluginRegistrar,
+    keyStorage: any BarnardCoreKeyStorage
+  ) {
+    let instance = BarnardPlugin(keyStorage: keyStorage)
 
     let methods = FlutterMethodChannel(name: "barnard/methods", binaryMessenger: registrar.messenger())
     registrar.addMethodCallDelegate(instance, channel: methods)

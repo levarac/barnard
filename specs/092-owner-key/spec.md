@@ -81,6 +81,57 @@ owner key  -- SHA-256/ECDSA --> acknowledges the exact wallet endorsement
 independent backup and migration lifetime; `DeviceSecret` remains
 device-scoped.
 
+### Host restore contract
+
+For full recovery, protect and back up both independent 32-byte seeds in
+encrypted storage. Keep a trusted copy of the corresponding public keys
+with the holder's records. After restore, compare the compressed 33-byte
+keys byte for byte before claiming continuity.
+
+| Restored seed | Expected result |
+|---|---|
+| `AccountSecret` for the persona | `deriveOwnerKeyPair` reproduces the original `ownerPublicKey` across events. |
+| `DeviceSecret` for the device | For each original `EventCode`, `signingPublicKey` reproduces that event's `eventSigningPublicKey`. The same inputs also reproduce its TEK. |
+
+The host manages `AccountSecret` separately. Do not construct the engine
+or the identity while the store is locked. If a read returns no seed,
+the SDK generates and writes a new one. Unlock the store and restore
+`DeviceSecret` before constructing either component so both read the
+same seed.
+
+- In Swift, pass the same `BarnardCoreKeyStorage` instance to
+  `BarnardEngine(keyStorage:)` and `BarnardIdentity(keyStorage:)` for
+  `barnard.rpidSeed`.
+- On Flutter iOS, `GeneratedPluginRegistrant` registers Barnard with
+  `UserDefaults`. A later registration cannot replace that store. To inject
+  a store, replace the generated registration call in `AppDelegate` with
+  manual registration of Barnard and the other plugins for that engine.
+  In `didInitializeImplicitFlutterEngine(_:)`, get the registrar from
+  `engineBridge.pluginRegistry.registrar(forPlugin: "BarnardPlugin")`
+  and call `BarnardPlugin.register(with:keyStorage:)` once. Both
+  controllers use the supplied store.
+- On React Native iOS, sensing and signing share `DeviceSecret` in
+  `UserDefaults.standard` under `barnard.rpidSeed`. The package currently
+  has no API to inject a custom store. Event key continuity depends on
+  the original seed being available there before first use.
+- On Android, supply a context whose `barnard` preferences return the
+  same protected store to both components. The `rpidSeed` entry holds
+  the Base64-encoded seed. Flutter Android uses the application context
+  for both controllers.
+
+If only `AccountSecret` survives, the owner key and its existing wallet
+bindings retain their original scope. Previously signed event records,
+RPID ownership proofs and self-proofs can still be verified with their
+original inputs and public keys. A self-proof covers only the named event
+key and ENIN range. It cannot establish fresh control of the old device.
+The owner key alone cannot recreate the old TEK, answer a new RPID
+challenge for the old device or sign with its event keys. A replacement
+`DeviceSecret` starts a new event identity even for the same `EventCode`.
+Issue a fresh self-proof for the new event key.
+
+If only `DeviceSecret` survives, the event keys remain usable but cannot
+recreate the owner key or issue self-proofs under it.
+
 ### Owner-key derivation
 
 `deriveOwnerKeyPair` accepts exactly 32 bytes and follows the existing
@@ -396,6 +447,21 @@ Classification is a pure shape check and returns a typed result:
 `validEoaShape` does not mean cryptographically valid. Scalar, low-S,
 recovery-ID, recovered-address, and acknowledgement checks occur during
 verification.
+
+For binding and unbinding, `valid` confirms only the supplied record.
+An `invalid` result can also mean a contract wallet supplied a signature
+without the ERC-6492 suffix. For example, a deployed ERC-1271 wallet can
+return a 65-byte signature that passes the shape check but fails EOA
+verification. Signing again cannot help in that case. If the host knows
+the address is a contract, it should tell the user this wallet type is
+unsupported and avoid prompting for another signature. For an EOA, check
+the inputs before asking the user to sign again.
+
+With `smartWalletUnsupported`, Barnard recognized the ERC-6492
+suffix and did not evaluate the contract signature. Hosts MUST tell the user
+that this wallet type is currently unsupported and MUST NOT present a
+verification failure or offer a retry. Repeating the same check cannot
+verify this type, even if the host stores both outcomes as unverified.
 
 ## EOA wallet-binding verification
 

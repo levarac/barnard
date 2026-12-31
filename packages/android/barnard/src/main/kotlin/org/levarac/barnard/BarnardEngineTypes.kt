@@ -104,7 +104,9 @@ public data class BarnardPermissionError(
  * ([BarnardEngine.dispose] called before the platform replied).
  */
 public sealed class BarnardPermissionResult {
+    /** The request completed. Check [status] for individual denials before showing access as granted. */
     public data class Granted(val status: BarnardPermissionStatus) : BarnardPermissionResult()
+    /** The request could not complete. Do not attribute this to a user denial. */
     public data class Failed(val error: BarnardPermissionError) : BarnardPermissionResult()
 }
 

@@ -716,23 +716,36 @@ public struct BarnardVerifiedCensusCandidate: Equatable {
 
 }
 
+/// Explain why the user needs to choose an event. These reasons do not establish an admission denial.
 public enum BarnardAdoptionFallbackReason: Equatable {
+  /// Registry verification is missing for at least one candidate.
   case registryUnverified
+  /// At least one event requires admission. Let the user choose before checking access.
   case gated
+  /// No event met both the qualified vote minimum and the majority threshold.
   case noClearMajority
+  /// Too few voters were eligible to assess a majority.
   case insufficientEvidence
+  /// An observation is too old or dated in the future.
   case staleCandidate
+  /// A count belongs to a different census window.
   case wrongCensusWindow
+  /// The vote counts cannot share a consistent eligible population.
   case inconsistentEligibility
+  /// Only some candidates match the current domain policy.
   case domainMismatch
+  /// No census candidates were supplied. Nearby events may still exist.
   case noAuthoritativeCensus
+  /// The domain policy itself is unusable.
   case invalidDomainPolicy
+  /// Candidates were supplied, but none match the current domain policy.
   case noCandidateInDomain
 }
 
 public enum BarnardAdoptionDecisionResult: Equatable {
   case autoAdopt(credentialId: Data)
   case requiresChooser(BarnardAdoptionFallbackReason)
+  /// The census authority conflicts with domain policy. Report the conflict separately from a chooser request.
   case domainAuthorityInconsistency
 }
 

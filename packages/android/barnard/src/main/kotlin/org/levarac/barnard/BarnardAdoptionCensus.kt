@@ -641,17 +641,29 @@ public class BarnardVerifiedCensusCandidate private constructor(
     }
 }
 
+/** Explain why the user needs to choose an event. These reasons do not establish an admission denial. */
 public enum class BarnardAdoptionFallbackReason {
+    /** Registry verification is missing for at least one candidate. */
     REGISTRY_UNVERIFIED,
+    /** At least one event requires admission. Let the user choose before checking access. */
     GATED,
+    /** No event met both the qualified vote minimum and the majority threshold. */
     NO_CLEAR_MAJORITY,
+    /** Too few voters were eligible to assess a majority. */
     INSUFFICIENT_EVIDENCE,
+    /** An observation is too old or dated in the future. */
     STALE_CANDIDATE,
+    /** A count belongs to a different census window. */
     WRONG_CENSUS_WINDOW,
+    /** The vote counts cannot share a consistent eligible population. */
     INCONSISTENT_ELIGIBILITY,
+    /** Only some candidates match the current domain policy. */
     DOMAIN_MISMATCH,
+    /** No census candidates were supplied. Nearby events may still exist. */
     NO_AUTHORITATIVE_CENSUS,
+    /** The domain policy itself is unusable. */
     INVALID_DOMAIN_POLICY,
+    /** Candidates were supplied, but none match the current domain policy. */
     NO_CANDIDATE_IN_DOMAIN,
 }
 
@@ -668,6 +680,7 @@ public sealed class BarnardAdoptionDecisionResult {
         override fun hashCode(): Int = reason.hashCode()
     }
 
+    /** The census authority conflicts with domain policy. Report the conflict separately from a chooser request. */
     public object DomainAuthorityInconsistency : BarnardAdoptionDecisionResult()
 
     public companion object {

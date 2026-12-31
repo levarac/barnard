@@ -1,20 +1,36 @@
 // Use of this source code is governed by a BSD-style license.
 
 public enum BarnardCoreWalletSignatureClassification: Int32 {
+  /// The signature has an unexpected length. This can happen with a contract
+  /// wallet signature without the ERC-6492 suffix. Signing again cannot help
+  /// in that case. If you know the address is a contract, tell the user this
+  /// wallet type is unsupported.
   case invalid = 0
+  /// Only the length matches. Verify the record before showing it as verified.
   case validEoaShape = 1
+  /// The ERC-6492 suffix signals an unsupported wallet type. A retry cannot help.
   case smartWalletUnsupported = 2
 }
 
 public enum BarnardCoreWalletBindingVerification: Int32 {
+  /// Verification failed. This includes contract wallet signatures without
+  /// the ERC-6492 suffix, even if they match the EOA length. Signing again
+  /// cannot help those wallets. If you know the address is a contract, tell
+  /// the user this wallet type is unsupported.
   case invalid = 0
+  /// This record verified for the expected wallet address and owner key.
   case valid = 1
+  /// Tell the user this wallet type is unsupported. Verification did not run
+  /// for the ERC-6492 signature. Do not report failure or suggest a retry.
   case smartWalletUnsupported = 2
 }
 
 public enum BarnardCoreWalletVerifierVerdict: Equatable {
+  /// The contract accepted the signature at the recorded time.
   case valid(verifiedAtUnixSeconds: Int64)
+  /// The contract rejected the signature at the recorded time.
   case invalid(verifiedAtUnixSeconds: Int64)
+  /// No verdict was available. Leave the wallet unverified without reporting rejection.
   case unverified
 }
 
