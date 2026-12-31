@@ -377,8 +377,22 @@ The discovery and existing peer-resolution paths are independent:
 
 1. A Central MUST directly observe a `B001` advertisement before it treats a
    B005 read as a nearby hint.
-2. If `B005` is present, the Central MAY read it whether or not it already has
-   an event code.
+2. The Central MUST process at most the first four discovered `B001` services
+   per connection. It MAY read each service’s `B005` if present, regardless
+   of other services’ results or whether it has an event code.
+   The Central MUST keep the resolution backoff deadline furthest in the
+   future across services. If a later service returns a supported RPID
+   across an ENIN boundary, the Central MUST allow the first scheduled
+   250 ms boundary retry to bypass that peer’s backoff exactly once. Further
+   crossings MUST NOT bypass the same backoff, even if its deadline is
+   extended. The allowance renews for a new backoff after expiry, successful
+   resolution, or a Scan stop or reset. Ordinary boundary retry limits
+   remain unchanged.
+   The deadline still applies to ordinary connections and MUST NOT be
+   shortened if the retry fails. Refused services alone MUST NOT bypass
+   backoff. A valid RPID read within one ENIN clears the deadline. Later
+   failures on the same connection MUST preserve the resolved peer and
+   MUST NOT start a resolution backoff.
 3. The Central MUST treat a valid payload as an unauthenticated event discovery
    hint containing the name and hash. It MUST NOT synthesize an event-info hint
    from a malformed value, unsupported format version, `Read Not Permitted`, or
@@ -490,21 +504,27 @@ new stable identifier to compensate for the absence of the code.
   as event-info unavailable, not as evidence that no event exists.
 - A Central SHOULD retry a failed connection or read only under the existing
   bounded GATT policy. For B005, Swift and Android MUST apply the same limits:
-  one active GATT exchange, a 20-entry connection queue, an eight-second
-  exchange timeout, a ten-second per-peer connection cooldown, and at most two
-  B005 attempts per Peripheral per five-minute discovery session. Each attempt
+  one active GATT exchange, a 20-entry connection queue, a ten-second
+  per-peer connection cooldown, and at most two B005 attempts per Peripheral
+  per five-minute discovery session. The first service shares the eight-second
+  connection deadline. Each subsequent service gets a fresh eight-second
+  deadline, for at most 32 seconds per connection. Each attempt
   starts when connection establishment begins and includes the characteristic
   read; every failed connection or read consumes one attempt. A recoverable
   connection or transport failure MAY use the second attempt only after a
   30-second backoff. A missing B005, `Read Not Permitted`, unsupported
-  format version, or structurally invalid payload is a semantic result and
-  MUST NOT be retried automatically within that session. Backoff MUST NOT
-  increase beyond 30 seconds for B005, and no third connection or read attempt
-  is permitted.
+  format version, or structurally invalid payload is a semantic result.
+  Multiple services on one connection share a single B005 attempt. A successful
+  read takes precedence. Otherwise, if any of those services had a recoverable failure
+  (including a missing B004), schedule the remaining retry once. If all
+  results were semantic, the Central MUST NOT retry within that session.
+  Backoff MUST NOT increase beyond 30 seconds for B005, and no third
+  connection or read attempt is permitted.
 - If a disconnect or timeout interrupts B003 after B002 succeeds, schedule
   the remaining B005 retry after the same 30-second backoff. If B002 crossed
-  an ENIN boundary, release the unread B005 attempt for the fresh exchange
-  and do not schedule a separate B005 retry.
+  an ENIN boundary, stop processing the remaining services and disconnect.
+  Release the unread B005 attempt for the fresh exchange and do not
+  schedule a separate B005 retry.
 - Stopping Scan, stopping discovery, resetting the engine, disabling
   Bluetooth, disconnecting the Peripheral, or reaching the eight-second
   timeout MUST cancel pending B005 work, clear its per-connection state, and
@@ -598,7 +618,7 @@ UTF-8, non-NFC input, hash/B004 mismatch, disabled serving, and long-read
 offsets. They also inject more than four names for one hash, more than 32
 hashes, and events past the five-minute boundary to verify deterministic
 overflow markers, eviction, and bounded memory. Retry fixtures verify the
-eight-second timeout, 20-entry queue, ten/30-second delays, two-attempt limit,
+eight-second per-service timeout, four-service limit, 20-entry queue, ten/30-second delays, two-attempt limit,
 pre-read connection and read failures, rejection of a third connection or read
 attempt, semantic no-retry cases, and cancellation on every stop/reset path.
 

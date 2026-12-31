@@ -243,6 +243,8 @@ public class BarnardEngine(private val appContext: Context) {
     private val connectQueue: ArrayDeque<ConnectRequest> = ArrayDeque()
     private val lastConnectAttemptAtMs: MutableMap<String, Long> = mutableMapOf()
     private val resolutionBackoffUntilMs: MutableMap<String, Long> = mutableMapOf()
+    private val boundaryRetryOverrides = mutableSetOf<String>()
+    private val usedBoundaryRetryOverrides = mutableSetOf<String>()
     private val retryToken = Any()
     private val pendingBoundaryRetryDevices: MutableMap<String, BluetoothDevice> = mutableMapOf()
     private val boundaryRetryBudget = BarnardV2Policy.BoundaryRetryBudget()
@@ -259,13 +261,29 @@ public class BarnardEngine(private val appContext: Context) {
     // whose BLE MAC has since rotated pins `activeGatt` forever, starving
     // every subsequently-discovered peripheral as "scan only, awaiting
     // GATT". Arm a manual watchdog that closes the GATT and releases the
-    // pin if the whole exchange exceeds its deadline.
+    // pin if the current service exceeds its deadline.
     private val connectTimeoutMs: Long = 8_000
     private var connectWatchdog: Runnable? = null
 
     // MARK: - Central GATT State (v2)
 
+    internal enum class EventInfoOutcome {
+        SUCCESS, RETRYABLE, UNAVAILABLE;
+
+        fun combinedWith(previous: EventInfoOutcome?): EventInfoOutcome = when {
+            this == SUCCESS || previous == SUCCESS -> SUCCESS
+            this == RETRYABLE || previous == RETRYABLE -> RETRYABLE
+            else -> UNAVAILABLE
+        }
+    }
+
     private data class GattReadValues(
+        var services: List<BluetoothGattService> = emptyList(),
+        val serviceIndex: Int = 0,
+        var resolved: Boolean = false,
+        val previousEventInfo: EventInfoOutcome? = null,
+        // A service that ends before B005 returns a result is retryable.
+        var eventInfo: EventInfoOutcome = EventInfoOutcome.RETRYABLE,
         var eventCodeHash: ByteArray? = null,
         var rpid: ByteArray? = null,
         var rpidReadStartedAtMs: Long? = null,
@@ -275,7 +293,9 @@ public class BarnardEngine(private val appContext: Context) {
         var eventInfoAttempt: Boolean = true,
         var eventInfoOnly: Boolean = false,
         var detectedDisplayId: ByteArray? = null
-    )
+    ) {
+        val combinedEventInfo get() = eventInfo.combinedWith(previousEventInfo)
+    }
 
     private val peripheralReadValues: MutableMap<String, GattReadValues> = mutableMapOf()
 
@@ -1012,6 +1032,8 @@ public class BarnardEngine(private val appContext: Context) {
         lastDiscoveryNameById.clear()
         lastConnectAttemptAtMs.clear()
         resolutionBackoffUntilMs.clear()
+        boundaryRetryOverrides.clear()
+        usedBoundaryRetryOverrides.clear()
         pendingBoundaryRetryDevices.clear()
         boundaryRetryBudget.clearAll()
         synchronized(eventInfoStateLock) {
@@ -1293,7 +1315,7 @@ public class BarnardEngine(private val appContext: Context) {
         try {
             val hint = BarnardEventInfoCodec.parse(value)
             if (!BarnardEventInfoCodec.matchesB004(hint, b004EventCodeHash)) {
-                eventInfoRetryBudget.recordSemanticUnavailable(address)
+                recordEventInfoUnavailable(address)
                 emitDebug("info", "gatt_event_info_unavailable", mapOf("address" to address, "reason" to "b004_mismatch"))
                 return
             }
@@ -1301,12 +1323,30 @@ public class BarnardEngine(private val appContext: Context) {
                 "address" to address,
                 "eventCodeHash" to hint.eventCodeHash.toHex(),
             ) + if (isDebugBuild()) mapOf("displayName" to hint.eventDisplayName) else emptyMap())
-            eventInfoRetryBudget.recordSuccessfulAttempt(address, System.currentTimeMillis())
+            recordEventInfoSuccess(address)
             emitEventInfoHint(address, hint)
         } catch (_: IllegalArgumentException) {
-            eventInfoRetryBudget.recordSemanticUnavailable(address)
+            recordEventInfoUnavailable(address)
             emitDebug("info", "gatt_event_info_unavailable", mapOf("address" to address))
         }
+    }
+
+    private fun recordEventInfoSuccess(address: String) {
+        val values = peripheralReadValues[address]
+        if (values?.combinedEventInfo == EventInfoOutcome.SUCCESS) return
+        values?.eventInfo = EventInfoOutcome.SUCCESS
+        eventInfoRetryBudget.recordSuccessfulAttempt(address, System.currentTimeMillis())
+    }
+
+    private fun recordEventInfoUnavailable(address: String) {
+        val values = peripheralReadValues[address]
+        if (values != null) {
+            values.eventInfo = EventInfoOutcome.UNAVAILABLE
+            if (values.serviceIndex < values.services.lastIndex ||
+                values.combinedEventInfo != EventInfoOutcome.UNAVAILABLE
+            ) return
+        }
+        eventInfoRetryBudget.recordSemanticUnavailable(address)
     }
 
     private fun processEventInfoEnvelopeV2(address: String, container: ByteArray, receivedAtUnixSeconds: Long) {
@@ -1323,7 +1363,7 @@ public class BarnardEngine(private val appContext: Context) {
         // semantically unavailable would bar every further read of it for the rest
         // of the discovery session, including one whose envelope becomes valid in
         // a later ENIN.
-        eventInfoRetryBudget.recordSuccessfulAttempt(address, System.currentTimeMillis())
+        recordEventInfoSuccess(address)
         emitDebug("info", "gatt_event_info_envelope_v2", mapOf(
             "address" to address,
             "bytes" to container.size,
@@ -1677,7 +1717,7 @@ public class BarnardEngine(private val appContext: Context) {
         synchronized(gattCallback) {
             val address = device.address ?: return
             val nowMs = System.currentTimeMillis()
-            if (!eventInfoOnly && isResolutionBackedOff(address, nowMs)) {
+            if (!eventInfoOnly && isResolutionBackedOff(address, nowMs) && !boundaryRetryOverrides.remove(address)) {
                 emitResolutionBackoff(address, nowMs)
                 return
             }
@@ -1771,7 +1811,11 @@ public class BarnardEngine(private val appContext: Context) {
         synchronized(gattCallback) {
             if (activeGatt !== gatt) return
             cancelConnectWatchdog()
-            val task = Runnable { gattCallback.onExchangeTimeout(gatt, address) }
+            val task = object : Runnable {
+                override fun run() {
+                    gattCallback.onExchangeTimeout(gatt, address, this)
+                }
+            }
             connectWatchdog = task
             mainHandler.postAtTime(task, startedAt + connectTimeoutMs)
         }
@@ -1782,10 +1826,16 @@ public class BarnardEngine(private val appContext: Context) {
         connectWatchdog = null
     }
 
+    private fun clearResolutionBackoff(address: String) {
+        resolutionBackoffUntilMs.remove(address)
+        boundaryRetryOverrides.remove(address)
+        usedBoundaryRetryOverrides.remove(address)
+    }
+
     private fun isResolutionBackedOff(address: String, nowMs: Long): Boolean {
         val until = resolutionBackoffUntilMs[address] ?: return false
         if (nowMs < until) return true
-        resolutionBackoffUntilMs.remove(address)
+        clearResolutionBackoff(address)
         return false
     }
 
@@ -1809,11 +1859,15 @@ public class BarnardEngine(private val appContext: Context) {
     ) {
         if (address.isEmpty()) return
         if (peripheralReadValues[address]?.eventInfoOnly == true) return
+        if (peripheralReadValues[address]?.resolved == true) return
         val backoffMs = if (recoverable) resolutionFailureBackoffMs else resolutionRejectedBackoffMs
         // A disconnect error after a refused RPID must not shorten its backoff.
         val now = System.currentTimeMillis()
-        val deadline = (now + backoffMs).coerceAtLeast(resolutionBackoffUntilMs[address] ?: 0L)
+        val previousDeadline = resolutionBackoffUntilMs[address] ?: 0L
+        if (now >= previousDeadline) usedBoundaryRetryOverrides.remove(address)
+        val deadline = (now + backoffMs).coerceAtLeast(previousDeadline)
         resolutionBackoffUntilMs[address] = deadline
+        boundaryRetryOverrides.remove(address)
         emitDebug(
             if (recoverable) "warn" else "info",
             "gatt_resolution_failed",
@@ -1828,15 +1882,33 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - GATT Exchange Logic (Central, v2 flow)
 
-    private fun endGattAttempt(address: String) {
-        peripheralReadValues.remove(address) ?: return
+    private fun scheduleEventInfoRetry(address: String, device: BluetoothDevice?, reason: String) {
+        val nowMs = System.currentTimeMillis()
+        val deadlineMs = eventInfoRetryBudget.recordRecoverableFailure(address, nowMs)
+        emitDebug("info", "gatt_event_info_unavailable", mapOf("address" to address, "reason" to reason))
+        if (deadlineMs != null && device != null) {
+            mainHandler.postAtTime({
+                if (isScanning) {
+                    enqueueConnect(device, eventInfoOnly = true)
+                }
+            }, retryToken, android.os.SystemClock.uptimeMillis() + (deadlineMs - nowMs))
+        }
+    }
+
+    private fun endGattAttempt(address: String, device: BluetoothDevice? = null) {
+        val values = peripheralReadValues.remove(address) ?: return
+        if (values.eventInfoAttempt && values.services.size > 1 &&
+            values.combinedEventInfo == EventInfoOutcome.RETRYABLE
+        ) {
+            scheduleEventInfoRetry(address, device, "incomplete_read")
+        }
         eventInfoRetryBudget.endConnection(address, System.currentTimeMillis())
     }
 
     @SuppressLint("MissingPermission")
     private fun finishConnection(gatt: BluetoothGatt) {
         val address = gatt.device?.address ?: ""
-        endGattAttempt(address)
+        endGattAttempt(address, gatt.device)
         lastDiscoveryNameById.remove(address)
         gatt.disconnect()
     }
@@ -1874,7 +1946,7 @@ public class BarnardEngine(private val appContext: Context) {
         if (activeGatt !== gatt) return
         cancelConnectWatchdog()
         val address = gatt.device.address
-        endGattAttempt(address)
+        endGattAttempt(address, gatt.device)
         lastDiscoveryNameById.remove(address)
         gatt.close()
         activeGatt = null
@@ -1884,8 +1956,8 @@ public class BarnardEngine(private val appContext: Context) {
 
     private val gattCallback = object : BluetoothGattCallback() {
         @Synchronized
-        fun onExchangeTimeout(gatt: BluetoothGatt, address: String) {
-            if (activeGatt !== gatt) return
+        fun onExchangeTimeout(gatt: BluetoothGatt, address: String, watchdog: Runnable) {
+            if (activeGatt !== gatt || connectWatchdog !== watchdog) return
             emitDebug("warn", "connect_timeout", mapOf("address" to address, "ms" to connectTimeoutMs))
             val values = peripheralReadValues[address]
             if (values?.waitingForDisplayId == true) {
@@ -1894,7 +1966,8 @@ public class BarnardEngine(private val appContext: Context) {
                 return
             }
             if (values?.waitingForEventInfo == true) {
-                retryEventInfoRead(gatt, "timeout", releaseNow = true)
+                if (values.services.size > 1) releaseConnection(gatt)
+                else retryEventInfoRead(gatt, "timeout", releaseNow = true)
                 return
             }
             if (values != null) {
@@ -1925,7 +1998,7 @@ public class BarnardEngine(private val appContext: Context) {
             }
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 val address = gatt.device?.address ?: ""
-                if (peripheralReadValues[address]?.waitingForEventInfo != true) {
+                if (peripheralReadValues[address]?.waitingForEventInfo == false) {
                     markGattResolutionFailed(
                         address = address,
                         reason = "connect_failed",
@@ -1968,7 +2041,9 @@ public class BarnardEngine(private val appContext: Context) {
                 finishConnection(gatt)
                 return
             }
-            val svc = gatt.getService(serviceUuid)
+            val services = gatt.services.asSequence().filter { it.uuid == serviceUuid }.take(4).toList()
+            peripheralReadValues[gatt.device.address]?.services = services
+            val svc = services.firstOrNull()
             if (svc == null) {
                 markGattResolutionFailed(
                     address = gatt.device?.address ?: "",
@@ -1984,6 +2059,34 @@ public class BarnardEngine(private val appContext: Context) {
         }
 
         @SuppressLint("MissingPermission")
+        private fun currentService(gatt: BluetoothGatt): BluetoothGattService? {
+            val values = peripheralReadValues[gatt.device.address]
+            return values?.services?.getOrNull(values.serviceIndex)
+                ?: gatt.services.singleOrNull { it.uuid == serviceUuid }
+        }
+
+        @SuppressLint("MissingPermission")
+        private fun finishService(gatt: BluetoothGatt, releaseNow: Boolean = false) {
+            val address = gatt.device.address
+            val values = peripheralReadValues[address]
+            if (values != null && values.serviceIndex < values.services.lastIndex) {
+                val next = values.serviceIndex + 1
+                peripheralReadValues[address] = GattReadValues(
+                    services = values.services,
+                    serviceIndex = next,
+                    resolved = values.resolved,
+                    previousEventInfo = values.combinedEventInfo,
+                    eventInfoAttempt = values.eventInfoAttempt,
+                    eventInfoOnly = values.eventInfoOnly,
+                )
+                armConnectWatchdog(gatt, address, android.os.SystemClock.uptimeMillis())
+                readB004ForResolution(gatt, values.services[next])
+                return
+            }
+            if (releaseNow) releaseConnection(gatt) else finishConnection(gatt)
+        }
+
+        @SuppressLint("MissingPermission")
         private fun readB004ForResolution(gatt: BluetoothGatt, svc: BluetoothGattService) {
             val eventCodeHashCh = svc.getCharacteristic(eventCodeHashCharUuid)
             if (eventCodeHashCh != null && hasConnectPermission()) {
@@ -1993,7 +2096,7 @@ public class BarnardEngine(private val appContext: Context) {
                     reason = "b004_read_not_started",
                     recoverable = true
                 )
-                releaseConnection(gatt)
+                finishService(gatt, releaseNow = true)
             } else {
                 markGattResolutionFailed(
                     address = gatt.device?.address ?: "",
@@ -2003,7 +2106,7 @@ public class BarnardEngine(private val appContext: Context) {
                 emitDebug("warn", "gatt_b004_missing", mapOf(
                     "address" to (gatt.device?.address ?: "")
                 ))
-                finishConnection(gatt)
+                finishService(gatt)
             }
         }
 
@@ -2011,14 +2114,14 @@ public class BarnardEngine(private val appContext: Context) {
         private fun readEventInfoAfterResolution(gatt: BluetoothGatt, svc: BluetoothGattService) {
             val address = gatt.device?.address ?: ""
             if (peripheralReadValues[address]?.eventInfoAttempt != true) {
-                finishConnection(gatt)
+                finishService(gatt)
                 return
             }
             val eventInfoCh = svc.getCharacteristic(eventInfoCharUuid)
             if (eventInfoCh == null || !hasConnectPermission()) {
-                eventInfoRetryBudget.recordSemanticUnavailable(address)
+                recordEventInfoUnavailable(address)
                 emitDebug("info", "gatt_event_info_unavailable", mapOf("address" to address, "reason" to "missing"))
-                finishConnection(gatt)
+                finishService(gatt)
                 return
             }
             peripheralReadValues[address]?.waitingForEventInfo = true
@@ -2027,18 +2130,13 @@ public class BarnardEngine(private val appContext: Context) {
 
         private fun retryEventInfoRead(gatt: BluetoothGatt, reason: String, releaseNow: Boolean = false) {
             val address = gatt.device?.address ?: ""
-            val nowMs = System.currentTimeMillis()
-            val deadlineMs = eventInfoRetryBudget.recordRecoverableFailure(address, nowMs)
-            emitDebug("info", "gatt_event_info_unavailable", mapOf("address" to address, "reason" to reason))
-            val device = gatt.device
-            if (releaseNow) releaseConnection(gatt) else finishConnection(gatt)
-            if (deadlineMs != null && device != null) {
-                mainHandler.postAtTime({
-                    if (isScanning) {
-                        enqueueConnect(device, eventInfoOnly = true)
-                    }
-                }, retryToken, android.os.SystemClock.uptimeMillis() + (deadlineMs - nowMs))
+            val values = peripheralReadValues[address]
+            if (values != null && values.services.size > 1) {
+                finishService(gatt, releaseNow)
+                return
             }
+            scheduleEventInfoRetry(address, gatt.device, reason)
+            if (releaseNow) releaseConnection(gatt) else finishService(gatt)
         }
 
         override fun onCharacteristicRead(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
@@ -2061,8 +2159,8 @@ public class BarnardEngine(private val appContext: Context) {
             if (activeGatt !== gatt) return
             val address = gatt.device?.address ?: ""
             if (uuid == displayIdCharUuid && peripheralReadValues[address]?.waitingForDisplayId != true) return
-            val svc = gatt.getService(serviceUuid) ?: run {
-                finishConnection(gatt)
+            val svc = currentService(gatt) ?: run {
+                finishService(gatt)
                 return
             }
 
@@ -2071,9 +2169,9 @@ public class BarnardEngine(private val appContext: Context) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 if (uuid == eventInfoCharUuid) {
                     if (status == BluetoothGatt.GATT_READ_NOT_PERMITTED) {
-                        eventInfoRetryBudget.recordSemanticUnavailable(address)
+                        recordEventInfoUnavailable(address)
                         emitDebug("info", "gatt_event_info_unavailable", mapOf("address" to address, "reason" to "read_not_permitted"))
-                        finishConnection(gatt)
+                        finishService(gatt)
                     } else {
                         retryEventInfoRead(gatt, "status=$status")
                     }
@@ -2098,7 +2196,7 @@ public class BarnardEngine(private val appContext: Context) {
                     )
                 )
                 emitError("read_failed", "status=$status uuid=$uuid", recoverable = true)
-                finishConnection(gatt)
+                finishService(gatt)
                 return
             }
 
@@ -2110,7 +2208,7 @@ public class BarnardEngine(private val appContext: Context) {
                         b004EventCodeHash = peripheralReadValues[address]?.eventCodeHash ?: ByteArray(0),
                         receivedAtUnixSeconds = System.currentTimeMillis() / 1000,
                     )
-                    finishConnection(gatt)
+                    finishService(gatt)
                 }
                 eventCodeHashCharUuid -> {
                     peripheralReadValues[address]?.eventCodeHash = value
@@ -2144,7 +2242,7 @@ public class BarnardEngine(private val appContext: Context) {
                         peripheralReadValues[address]?.rpidReadStartedAtMs = System.currentTimeMillis()
                         if (!gatt.readCharacteristic(rpidCh)) {
                             markGattResolutionFailed(address, "b002_read_not_started", recoverable = true)
-                            releaseConnection(gatt)
+                            finishService(gatt, releaseNow = true)
                         }
                     } else {
                         markGattResolutionFailed(
@@ -2169,7 +2267,8 @@ public class BarnardEngine(private val appContext: Context) {
                         peripheralReadValues[address]?.waitingForDisplayId = true
                         if (!gatt.readCharacteristic(displayIdCh)) {
                             emitDebug("warn", "gatt_b003_read_failed", mapOf("address" to address, "reason" to "read_not_started"))
-                            completeGattExchange(gatt, releaseNow = true)
+                            val values = peripheralReadValues[address]
+                            completeGattExchange(gatt, releaseNow = values == null || values.serviceIndex >= values.services.lastIndex)
                         }
                     } else {
                         emitDebug("warn", "gatt_b003_missing", mapOf(
@@ -2216,7 +2315,17 @@ public class BarnardEngine(private val appContext: Context) {
                 )
                 if (stablePeerEnin == null) {
                     // A fresh ENIN requires another exchange before B005 can be read.
-                    if (values.eventInfoAttempt) eventInfoRetryBudget.releaseUnreadAttempt(address)
+                    if (values.eventInfoAttempt) {
+                        values.eventInfoAttempt = false
+                        eventInfoRetryBudget.releaseUnreadAttempt(address)
+                    }
+                    // Only the first supported crossing can bypass this backoff.
+                    if (BarnardV2Policy.isSupportedRpid(rpidData) &&
+                        isResolutionBackedOff(address, System.currentTimeMillis()) &&
+                        usedBoundaryRetryOverrides.add(address)
+                    ) {
+                        boundaryRetryOverrides.add(address)
+                    }
                     emitDebug("warn", "gatt_rpid_read_crossed_enin_boundary", mapOf(
                         "address" to address,
                         "startedAtMs" to values.rpidReadStartedAtMs,
@@ -2235,7 +2344,8 @@ public class BarnardEngine(private val appContext: Context) {
                         detectedDisplayIdHex,
                         lastDiscoveryNameById[address]
                     )
-                    resolutionBackoffUntilMs.remove(address)
+                    values.resolved = true
+                    clearResolutionBackoff(address)
                 } else if (rpidData.size != 17) {
                     markGattResolutionFailed(address, "payload_invalid_length", recoverable = false)
                     emitDebug("warn", "payload_invalid_length", mapOf("length" to rpidData.size))
@@ -2248,15 +2358,15 @@ public class BarnardEngine(private val appContext: Context) {
             }
 
             if (releaseNow) {
-                if (interruption != null && values?.eventInfoAttempt == true) {
+                if (interruption != null && values?.eventInfoAttempt == true && values.services.size <= 1) {
                     retryEventInfoRead(gatt, interruption, releaseNow = true)
                 } else {
                     releaseConnection(gatt)
                 }
                 return
             }
-            val svc = gatt.getService(serviceUuid)
-            if (svc == null) finishConnection(gatt) else readEventInfoAfterResolution(gatt, svc)
+            val svc = currentService(gatt)
+            if (svc == null) finishService(gatt) else readEventInfoAfterResolution(gatt, svc)
         }
     }
 

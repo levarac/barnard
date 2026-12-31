@@ -397,6 +397,8 @@ public final class BarnardEngine: NSObject {
   private var peripheralsById: [UUID: CBPeripheral] = [:]
   private var lastConnectAttemptAt: [UUID: Date] = [:]
   private var resolutionBackoffUntil: [UUID: Date] = [:]
+  private var boundaryRetryOverrides: Set<UUID> = []
+  private var usedBoundaryRetryOverrides: Set<UUID> = []
   private var discoveryGeneration: UInt64 = 0
   private var pendingBoundaryRetryPeripherals: [UUID: CBPeripheral] = [:]
   private var activePeripheral: CBPeripheral?
@@ -424,7 +426,24 @@ public final class BarnardEngine: NSObject {
   private let maxB004ReadRetries = 2
   private let b004ReadRetryDelaySeconds: TimeInterval = 0.25
 
+  enum EventInfoOutcome {
+    case success, retryable, unavailable
+
+    func combined(with previous: Self?) -> Self {
+      if self == .success || previous == .success { return .success }
+      if self == .retryable || previous == .retryable { return .retryable }
+      return .unavailable
+    }
+  }
+
   struct PeripheralGattValues {
+    var remainingServices: ArraySlice<CBService> = []
+    var resolved = false
+    var previousEventInfo: EventInfoOutcome?
+    // A service that ends before B005 returns a result is retryable.
+    var eventInfo: EventInfoOutcome = .retryable
+    var combinedEventInfo: EventInfoOutcome { eventInfo.combined(with: previousEventInfo) }
+    var multipleServices = false
     var eventCodeHash: Data?
     var rpid: Data?
     var rpidReadStartedAt: Date?
@@ -1198,6 +1217,8 @@ public final class BarnardEngine: NSObject {
     peripheralsById.removeAll()
     lastConnectAttemptAt.removeAll()
     resolutionBackoffUntil.removeAll()
+    boundaryRetryOverrides.removeAll()
+    usedBoundaryRetryOverrides.removeAll()
     pendingBoundaryRetryPeripherals.removeAll()
     peripheralCharacteristics.removeAll()
     peripheralReadValues.removeAll()
@@ -1330,7 +1351,7 @@ public final class BarnardEngine: NSObject {
   }
 
   func canEnqueue(_ id: UUID, eventInfoOnly: Bool, now: Date) -> Bool {
-    if !eventInfoOnly && isResolutionBackedOff(id, now: now) {
+    if !eventInfoOnly && isResolutionBackedOff(id, now: now) && boundaryRetryOverrides.remove(id) == nil {
       emitResolutionBackoff(id, now: now)
       return false
     }
@@ -1392,6 +1413,7 @@ public final class BarnardEngine: NSObject {
       guard let pinned = self.activePeripheral, pinned.identifier == id else {
         return
       }
+      self.peripheralReadValues[id]?.remainingServices = []
       self.emitDebug(level: "warn", name: "gatt_exchange_timeout", data: [
         "id": id.uuidString,
         "seconds": self.connectTimeoutSeconds,
@@ -1468,10 +1490,16 @@ public final class BarnardEngine: NSObject {
     connectCooldown = nil
   }
 
+  private func clearResolutionBackoff(_ id: UUID) {
+    resolutionBackoffUntil.removeValue(forKey: id)
+    boundaryRetryOverrides.remove(id)
+    usedBoundaryRetryOverrides.remove(id)
+  }
+
   func isResolutionBackedOff(_ id: UUID, now: Date) -> Bool {
     guard let until = resolutionBackoffUntil[id] else { return false }
     if now < until { return true }
-    resolutionBackoffUntil.removeValue(forKey: id)
+    clearResolutionBackoff(id)
     return false
   }
 
@@ -1490,13 +1518,19 @@ public final class BarnardEngine: NSObject {
     extra: [String: Any] = [:]
   ) {
     guard peripheralReadValues[id]?.eventInfoOnly != true else { return }
+    guard peripheralReadValues[id]?.resolved != true else { return }
     let backoffSeconds = recoverable ? resolutionFailureBackoffSeconds : resolutionRejectedBackoffSeconds
-    resolutionBackoffUntil[id] = Date().addingTimeInterval(backoffSeconds)
+    let now = Date()
+    let previousDeadline = resolutionBackoffUntil[id] ?? now
+    if now >= previousDeadline { usedBoundaryRetryOverrides.remove(id) }
+    let deadline = max(now.addingTimeInterval(backoffSeconds), previousDeadline)
+    resolutionBackoffUntil[id] = deadline
+    boundaryRetryOverrides.remove(id)
     var data: [String: Any] = [
       "id": id.uuidString,
       "reason": reason,
       "recoverable": recoverable,
-      "backoffMs": Int(backoffSeconds * 1000),
+      "backoffMs": Int(deadline.timeIntervalSince(now) * 1000),
     ]
     for (key, value) in extra {
       data[key] = value
@@ -1614,7 +1648,17 @@ public final class BarnardEngine: NSObject {
         beaconChain: beaconChain
       ) else {
         // A fresh ENIN requires another exchange before B005 can be read.
-        if values.eventInfoAttempt { eventInfoRetryBudget.releaseUnreadAttempt(id) }
+        if values.eventInfoAttempt {
+          peripheralReadValues[id]?.eventInfoAttempt = false
+          eventInfoRetryBudget.releaseUnreadAttempt(id)
+        }
+        peripheralReadValues[id]?.remainingServices = []
+        // Only the first supported crossing can bypass this backoff.
+        if BarnardV2Policy.isSupportedRpid(rpidData),
+           isResolutionBackedOff(id, now: Date()),
+           usedBoundaryRetryOverrides.insert(id).inserted {
+          boundaryRetryOverrides.insert(id)
+        }
         emitDebug(level: "warn", name: "gatt_rpid_read_crossed_enin_boundary", data: [
           "id": id.uuidString,
           "startedAt": (values.rpidReadStartedAt ?? completedAt).timeIntervalSince1970,
@@ -1637,7 +1681,8 @@ public final class BarnardEngine: NSObject {
           detectedDisplayId: detectedDisplayId,
           debugLocalName: lastDiscoveryNameById[id]
         )
-        resolutionBackoffUntil.removeValue(forKey: id)
+        peripheralReadValues[id]?.resolved = true
+        clearResolutionBackoff(id)
       } else if rpidData.count != 17 {
         markGattResolutionFailed(id, reason: "payload_invalid_length", recoverable: false)
         emitDebug(level: "warn", name: "payload_invalid_length", data: ["length": rpidData.count])
@@ -1659,10 +1704,24 @@ public final class BarnardEngine: NSObject {
     peripheral.readValue(for: eventInfo)
   }
 
+  private func recordEventInfoSuccess(_ id: UUID) {
+    guard peripheralReadValues[id]?.combinedEventInfo != .success else { return }
+    peripheralReadValues[id]?.eventInfo = .success
+    eventInfoRetryBudget.recordSuccessfulAttempt(id, now: Date().timeIntervalSince1970)
+  }
+
+  private func recordEventInfoUnavailable(_ id: UUID) {
+    peripheralReadValues[id]?.eventInfo = .unavailable
+    if let values = peripheralReadValues[id] {
+      guard values.remainingServices.isEmpty, values.combinedEventInfo == .unavailable else { return }
+    }
+    eventInfoRetryBudget.recordSemanticUnavailable(id)
+  }
+
   func beginEventInfoRead(_ id: UUID, available: Bool) -> Bool {
     guard peripheralReadValues[id]?.eventInfoAttempt == true else { return false }
     guard available else {
-      eventInfoRetryBudget.recordSemanticUnavailable(id)
+      recordEventInfoUnavailable(id)
       emitDebug(level: "info", name: "gatt_event_info_unavailable", data: ["id": id.uuidString, "reason": "missing"])
       return false
     }
@@ -1671,7 +1730,9 @@ public final class BarnardEngine: NSObject {
   }
 
   private func retryEventInfoRead(for peripheral: CBPeripheral, reason: String) {
-    scheduleEventInfoRetry(peripheral.identifier, reason: reason, now: Date())
+    if peripheralReadValues[peripheral.identifier]?.multipleServices != true {
+      scheduleEventInfoRetry(peripheral.identifier, reason: reason, now: Date())
+    }
     finishConnection(peripheral)
   }
 
@@ -1700,7 +1761,9 @@ public final class BarnardEngine: NSObject {
     guard let values = peripheralReadValues[id] else { return }
     if values.waitingForDisplayId {
       if resolveGattRpid(id, values: values) {
-        if values.eventInfoAttempt { scheduleEventInfoRetry(id, reason: "disconnected", now: now) }
+        if values.eventInfoAttempt && !values.multipleServices {
+          scheduleEventInfoRetry(id, reason: "disconnected", now: now)
+        }
       } else if let peripheral = activePeripheral, peripheral.identifier == id {
         lastConnectAttemptAt.removeValue(forKey: id)
         pendingBoundaryRetryPeripherals[id] = peripheral
@@ -1712,12 +1775,47 @@ public final class BarnardEngine: NSObject {
   }
 
   private func clearGattAttempt(_ id: UUID, now: Date = Date()) {
-    guard peripheralReadValues.removeValue(forKey: id) != nil else { return }
+    guard let values = peripheralReadValues.removeValue(forKey: id) else { return }
+    if values.eventInfoAttempt && values.multipleServices && values.combinedEventInfo == .retryable {
+      scheduleEventInfoRetry(id, reason: "incomplete_read", now: now)
+    }
     eventInfoRetryBudget.endConnection(id, now: now.timeIntervalSince1970)
+  }
+
+  func nextGattService(_ id: UUID, services: [CBService]? = nil) -> CBService? {
+    guard var values = peripheralReadValues[id] else { return nil }
+    if let services {
+      let matching = services.lazy.filter { $0.uuid == self.discoveryServiceUUID }
+      values.remainingServices = ArraySlice(matching.prefix(4))
+    }
+    guard let service = values.remainingServices.popFirst() else { return nil }
+    peripheralReadValues[id] = PeripheralGattValues(
+      remainingServices: values.remainingServices,
+      resolved: values.resolved,
+      previousEventInfo: services == nil ? values.combinedEventInfo : nil,
+      multipleServices: values.multipleServices || !values.remainingServices.isEmpty,
+      eventInfoAttempt: values.eventInfoAttempt,
+      eventInfoOnly: values.eventInfoOnly
+    )
+    peripheralCharacteristics.removeValue(forKey: id)
+    b004ReadRetries[id] = 0
+    return service
+  }
+
+  private func discoverCharacteristics(_ peripheral: CBPeripheral, service svc: CBService) {
+    peripheral.discoverCharacteristics(
+      [rpidCharacteristicUUID, displayIdCharacteristicUUID, eventCodeHashCharacteristicUUID, eventInfoCharacteristicUUID],
+      for: svc
+    )
   }
 
   private func finishConnection(_ peripheral: CBPeripheral) {
     let id = peripheral.identifier
+    if peripheral.state == .connected, let service = nextGattService(id) {
+      armConnectWatchdog(for: id)
+      discoverCharacteristics(peripheral, service: service)
+      return
+    }
     peripheralCharacteristics.removeValue(forKey: id)
     clearGattAttempt(id)
     b004ReadRetries.removeValue(forKey: id)
@@ -1837,7 +1935,7 @@ public final class BarnardEngine: NSObject {
     do {
       let hint = try BarnardEventInfoCodec.parse(value)
       guard BarnardEventInfoCodec.matchesB004(hint, b004EventCodeHash: b004EventCodeHash) else {
-        eventInfoRetryBudget.recordSemanticUnavailable(id)
+        recordEventInfoUnavailable(id)
         emitDebug(level: "info", name: "gatt_event_info_unavailable", data: ["id": id.uuidString, "reason": "b004_mismatch"])
         return
       }
@@ -1849,10 +1947,10 @@ public final class BarnardEngine: NSObject {
       data["displayName"] = hint.eventDisplayName
       #endif
       emitDebug(level: "info", name: "gatt_event_info_hint", data: data)
-      eventInfoRetryBudget.recordSuccessfulAttempt(id, now: Date().timeIntervalSince1970)
+      recordEventInfoSuccess(id)
       emitEventInfoHint(peripheralId: id, eventInfo: hint)
     } catch {
-      eventInfoRetryBudget.recordSemanticUnavailable(id)
+      recordEventInfoUnavailable(id)
       emitDebug(level: "info", name: "gatt_event_info_unavailable", data: ["id": id.uuidString])
     }
   }
@@ -1884,7 +1982,7 @@ public final class BarnardEngine: NSObject {
     // semantically unavailable would bar every further read of it for the rest
     // of the discovery session, including one whose envelope becomes valid in a
     // later ENIN.
-    eventInfoRetryBudget.recordSuccessfulAttempt(id, now: Date().timeIntervalSince1970)
+    recordEventInfoSuccess(id)
     emitDebug(level: "info", name: "gatt_event_info_envelope_v2", data: [
       "id": id.uuidString,
       "bytes": container.count,
@@ -2230,16 +2328,13 @@ extension BarnardEngine: CBPeripheralDelegate {
       finishConnection(peripheral)
       return
     }
-    guard let services = peripheral.services, let svc = services.first(where: { $0.uuid == discoveryServiceUUID }) else {
+    guard let svc = nextGattService(peripheral.identifier, services: peripheral.services ?? []) else {
       markGattResolutionFailed(peripheral.identifier, reason: "service_not_found", recoverable: true)
       emitError(code: "service_not_found", message: "Barnard service not found", recoverable: true)
       finishConnection(peripheral)
       return
     }
-    peripheral.discoverCharacteristics(
-      [rpidCharacteristicUUID, displayIdCharacteristicUUID, eventCodeHashCharacteristicUUID, eventInfoCharacteristicUUID],
-      for: svc
-    )
+    discoverCharacteristics(peripheral, service: svc)
   }
 
   public func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
@@ -2266,7 +2361,7 @@ extension BarnardEngine: CBPeripheralDelegate {
     if let error = error {
       if characteristic.uuid == eventInfoCharacteristicUUID {
         if let attError = error as? CBATTError, attError.code == .readNotPermitted {
-          eventInfoRetryBudget.recordSemanticUnavailable(id)
+          recordEventInfoUnavailable(id)
           emitDebug(level: "info", name: "gatt_event_info_unavailable", data: ["id": id.uuidString, "reason": "read_not_permitted"])
           finishConnection(peripheral)
         } else {

@@ -46,6 +46,17 @@ internal class PendingGattServer : ShadowBluetoothGattServer() {
     }
 }
 
+@Implements(BluetoothGatt::class)
+internal class PendingGattRead : ShadowBluetoothGatt() {
+    val requested = mutableListOf<BluetoothGattCharacteristic>()
+
+    @Implementation
+    fun readCharacteristic(characteristic: BluetoothGattCharacteristic): Boolean {
+        requested.add(characteristic)
+        return true
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 internal class BarnardGattExchangeTest {
@@ -274,6 +285,305 @@ internal class BarnardGattExchangeTest {
         assertNull(controller.eventInfoValueForRead())
     }
 
+    @Suppress("UNCHECKED_CAST")
+    private fun beginServices(count: Int, vararg names: String): List<BluetoothGattCharacteristic> {
+        controller.joinEvent("hall")
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        reads[device.address] = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
+        assertTrue(budget.beginAttempt(device.address, System.currentTimeMillis()))
+        repeat(count) {
+            val svc = BluetoothGattService(service.uuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+            for (name in names) svc.addCharacteristic(characteristic(name))
+            shadow.addDiscoverableService(svc)
+        }
+        shadow.setGattCallback(object : BluetoothGattCallback() {})
+        connected()
+        callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+        return (shadow as PendingGattRead).requested
+    }
+
+    private fun respond(ch: BluetoothGattCharacteristic, value: ByteArray, status: Int = BluetoothGatt.GATT_SUCCESS) {
+        ch.setValue(value)
+        callback.onCharacteristicRead(gatt, ch, status)
+    }
+
+    private fun resolveFirstService(): BluetoothGattCharacteristic {
+        val reads = beginServices(2, "eventCodeHashCharUuid", "rpidCharUuid")
+        respond(reads.last(), BarnardCrypto.computeEventCodeHash("hall"))
+        respond(reads.last(), ByteArray(17) { 1 })
+        assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
+        assertEquals(3, reads.size)
+        return reads.last()
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun matchThenMismatchKeepsResolution() {
+        respond(resolveFirstService(), byteArrayOf(1))
+        assertNull((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun matchThenDisconnectKeepsResolution() {
+        resolveFirstService()
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        assertNull((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
+    }
+
+    private fun crossBoundaryAfterMismatch(version: Byte): Long {
+        val reads = beginServices(2, "eventCodeHashCharUuid", "rpidCharUuid", "displayIdCharUuid")
+        val until = field("resolutionBackoffUntilMs").get(controller) as Map<*, *>
+        val before = System.currentTimeMillis()
+        respond(reads.last(), byteArrayOf(1))
+        val deadline = until[device.address] as Long
+        assertTrue(deadline >= before + 300_000)
+        respond(reads.last(), BarnardCrypto.computeEventCodeHash("hall"))
+        respond(reads.last(), ByteArray(17) { version })
+        val attempts = field("peripheralReadValues").get(controller) as Map<*, *>
+        val pending = checkNotNull(attempts[device.address])
+        pending.javaClass.getDeclaredField("rpidReadStartedAtMs").apply { isAccessible = true }.set(pending, 1_799_000L)
+        pending.javaClass.getDeclaredField("rpidReadCompletedAtMs").apply { isAccessible = true }.set(pending, 1_800_000L)
+        respond(reads.last(), ByteArray(4))
+
+        field("isScanning").setBoolean(controller, true)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        assertNull(field("activeGatt").get(controller))
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(BarnardCrypto.rpidBoundaryRetryDelayMs, TimeUnit.MILLISECONDS)
+        return deadline
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    @Suppress("UNCHECKED_CAST")
+    fun boundaryRetryBypassesEachRefusalBackoffOnlyOnce() {
+        controller.joinEvent("hall")
+        field("isScanning").setBoolean(controller, true)
+        val enqueue = controller.javaClass.getDeclaredMethod(
+            "enqueueConnect", android.bluetooth.BluetoothDevice::class.java, Boolean::class.javaPrimitiveType
+        ).apply { isAccessible = true }
+        val backoff = field("resolutionBackoffUntilMs").get(controller) as MutableMap<String, Long>
+        val active = field("activeGatt")
+        val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+
+        fun disconnectAcrossBoundary(refuseFirst: Boolean) {
+            val connection = active.get(controller) as BluetoothGatt
+            val pending = Shadow.extract<PendingGattRead>(connection)
+            repeat(if (refuseFirst) 2 else 1) {
+                val svc = BluetoothGattService(service.uuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+                for (name in listOf("eventCodeHashCharUuid", "rpidCharUuid", "displayIdCharUuid")) {
+                    svc.addCharacteristic(characteristic(name))
+                }
+                pending.addDiscoverableService(svc)
+            }
+            pending.setGattCallback(object : BluetoothGattCallback() {})
+            callback.onConnectionStateChange(connection, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+            callback.onServicesDiscovered(connection, BluetoothGatt.GATT_SUCCESS)
+            fun reply(value: ByteArray) {
+                val ch = pending.requested.last()
+                ch.setValue(value)
+                callback.onCharacteristicRead(connection, ch, BluetoothGatt.GATT_SUCCESS)
+            }
+            if (refuseFirst) reply(byteArrayOf(1))
+            reply(BarnardCrypto.computeEventCodeHash("hall"))
+            reply(ByteArray(17) { 1 })
+            val attempts = field("peripheralReadValues").get(controller) as Map<*, *>
+            val read = checkNotNull(attempts[device.address])
+            read.javaClass.getDeclaredField("rpidReadStartedAtMs").apply { isAccessible = true }.set(read, 1_799_000L)
+            read.javaClass.getDeclaredField("rpidReadCompletedAtMs").apply { isAccessible = true }.set(read, 1_800_000L)
+            callback.onConnectionStateChange(connection, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+            assertNull(active.get(controller))
+            main.idleFor(BarnardCrypto.rpidBoundaryRetryDelayMs, TimeUnit.MILLISECONDS)
+        }
+
+        enqueue.invoke(controller, device, false)
+        disconnectAcrossBoundary(refuseFirst = true)
+        val deadline = checkNotNull(backoff[device.address])
+        assertEquals(device, (active.get(controller) as BluetoothGatt).device)
+        assertTrue((field("boundaryRetryOverrides").get(controller) as Set<*>).isEmpty())
+
+        disconnectAcrossBoundary(refuseFirst = false)
+        assertNull(active.get(controller))
+        assertEquals(deadline, backoff[device.address])
+
+        backoff[device.address] = System.currentTimeMillis() - 1
+        enqueue.invoke(controller, device, false)
+        assertNull(backoff[device.address])
+        disconnectAcrossBoundary(refuseFirst = true)
+        assertTrue(checkNotNull(backoff[device.address]) > System.currentTimeMillis())
+        assertEquals(device, (active.get(controller) as BluetoothGatt).device)
+        assertTrue((field("boundaryRetryOverrides").get(controller) as Set<*>).isEmpty())
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun mismatchThenBoundaryCrossingAllowsOneRetryAndKeepsBackoffOnDisconnect() {
+        val deadline = crossBoundaryAfterMismatch(1)
+        val retry = field("activeGatt").get(controller) as BluetoothGatt?
+        assertEquals(device, retry?.device)
+        callback.onConnectionStateChange(checkNotNull(retry), BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        assertEquals(deadline, (field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun mismatchThenUnsupportedRpidAcrossBoundaryKeepsBackoff() {
+        val deadline = crossBoundaryAfterMismatch(2)
+        assertNull(field("activeGatt").get(controller))
+        assertEquals(deadline, (field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun singleServiceMismatchKeepsRejectedBackoff() {
+        val reads = beginServices(1, "eventCodeHashCharUuid")
+        val before = System.currentTimeMillis()
+        respond(reads.single(), byteArrayOf(1))
+        val deadline = (field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address] as Long
+        assertTrue(deadline in (before + 300_000)..(System.currentTimeMillis() + 300_000))
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun failedReadThenUnreadableEventInfoRetriesOnce() {
+        val reads = beginServices(2, "eventCodeHashCharUuid", "eventInfoCharUuid")
+        field("isScanning").setBoolean(controller, true)
+        respond(reads.last(), byteArrayOf(1))
+        respond(reads.last(), byteArrayOf(), BluetoothGatt.GATT_FAILURE)
+        respond(reads.last(), byteArrayOf(1))
+        respond(reads.last(), byteArrayOf(), BluetoothGatt.GATT_READ_NOT_PERMITTED)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        checkEventInfoRetryAfterDisplayId()
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun twoMissingEventInfoValuesAreFinal() {
+        val reads = beginServices(2, "eventCodeHashCharUuid")
+        respond(reads.last(), byteArrayOf(1))
+        respond(reads.last(), byteArrayOf(1))
+        val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
+        assertTrue(!budget.canStart(device.address, System.currentTimeMillis() + 31_000))
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun missingB004SchedulesOneRetryAcrossServices() {
+        val reads = beginServices(2)
+        assertTrue(reads.isEmpty())
+        field("isScanning").setBoolean(controller, true)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        checkEventInfoRetryAfterDisplayId()
+    }
+
+    @Test
+    fun eventInfoOutcomeAcrossServices() {
+        val success = BarnardEngine.EventInfoOutcome.SUCCESS
+        val retryable = BarnardEngine.EventInfoOutcome.RETRYABLE
+        val unavailable = BarnardEngine.EventInfoOutcome.UNAVAILABLE
+        for (result in listOf(success, retryable, unavailable)) {
+            assertEquals(result, result.combinedWith(null))
+            assertEquals(success, result.combinedWith(success))
+            assertEquals(success, success.combinedWith(result))
+        }
+        assertEquals(retryable, unavailable.combinedWith(retryable))
+        assertEquals(retryable, retryable.combinedWith(unavailable))
+        assertEquals(unavailable, unavailable.combinedWith(unavailable))
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun connectionReadsAtMostFourServices() {
+        val reads = beginServices(6, "eventCodeHashCharUuid")
+        repeat(4) { respond(reads.last(), byteArrayOf(1)) }
+        assertEquals(4, reads.size)
+        assertTrue((field("peripheralReadValues").get(controller) as Map<*, *>).isEmpty())
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun secondServiceHasItsOwnDeadline() {
+        val reads = beginServices(2, "eventCodeHashCharUuid")
+        armWatchdog()
+        val first = field("connectWatchdog").get(controller) as Runnable
+        val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        main.idleFor(7, TimeUnit.SECONDS)
+        respond(reads.single(), byteArrayOf(1))
+        assertEquals(2, reads.size)
+        first.run()
+        main.idleFor(7, TimeUnit.SECONDS)
+        assertSame(gatt, field("activeGatt").get(controller))
+        main.idleFor(1, TimeUnit.SECONDS)
+        assertNull(field("activeGatt").get(controller))
+    }
+
+    @Test
+    @Config(shadows = [PendingGattRead::class])
+    fun boundaryCrossingStopsBeforeNextServiceAndReleasesAttempt() {
+        val reads = beginServices(2, "eventCodeHashCharUuid", "rpidCharUuid", "displayIdCharUuid")
+        respond(reads.last(), BarnardCrypto.computeEventCodeHash("hall"))
+        respond(reads.last(), ByteArray(17) { 1 })
+        val attempts = field("peripheralReadValues").get(controller) as Map<*, *>
+        val pending = checkNotNull(attempts[device.address])
+        pending.javaClass.getDeclaredField("rpidReadStartedAtMs").apply { isAccessible = true }.set(pending, 1_799_000L)
+        pending.javaClass.getDeclaredField("rpidReadCompletedAtMs").apply { isAccessible = true }.set(pending, 1_800_000L)
+        respond(reads.last(), ByteArray(4))
+        assertEquals(3, reads.size)
+        assertTrue(attempts.isEmpty())
+        val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
+        assertTrue(budget.canStart(device.address, System.currentTimeMillis()))
+
+        field("isScanning").setBoolean(controller, true)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_FAILURE, BluetoothProfile.STATE_DISCONNECTED)
+        assertNull((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(BarnardCrypto.rpidBoundaryRetryDelayMs, TimeUnit.MILLISECONDS)
+        assertEquals(device, (field("activeGatt").get(controller) as BluetoothGatt).device)
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    @Config(shadows = [PendingGattRead::class])
+    fun failedEventInfoDoesNotHideSecondService() {
+        val second = BluetoothGattService(service.uuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        reads[device.address] = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        val hash = BarnardCrypto.computeEventCodeHash("hall")
+        val payload = BarnardEventInfoCodec.serialize("hall", "Hall", hash)
+        for (svc in listOf(service, second)) {
+            for (name in listOf("eventCodeHashCharUuid", "eventInfoCharUuid")) {
+                svc.addCharacteristic(BluetoothGattCharacteristic(characteristic(name).uuid,
+                    BluetoothGattCharacteristic.PROPERTY_READ, BluetoothGattCharacteristic.PERMISSION_READ))
+            }
+            shadow.addDiscoverableService(svc)
+        }
+        val requested = (shadow as PendingGattRead).requested
+        shadow.setGattCallback(object : BluetoothGattCallback() {})
+        var hints = 0
+        controller.onEvent = { if (it is BarnardEvent.EventInfoHint) hints++ }
+        connected()
+        callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+        assertEquals(2, gatt.services.size)
+        for ((index, svc) in gatt.services.withIndex()) {
+            val code = svc.getCharacteristic(characteristic("eventCodeHashCharUuid").uuid)
+            val info = svc.getCharacteristic(characteristic("eventInfoCharUuid").uuid)
+            assertSame(code, requested.last())
+            code.setValue(if (index == 0) byteArrayOf(1) else hash)
+            callback.onCharacteristicRead(gatt, code, BluetoothGatt.GATT_SUCCESS)
+            assertSame(info, requested.last())
+            info.setValue(payload)
+            callback.onCharacteristicRead(gatt, info,
+                if (index == 0) BluetoothGatt.GATT_FAILURE else BluetoothGatt.GATT_SUCCESS)
+        }
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(1, hints)
+        assertTrue(reads.isEmpty())
+    }
+
     @Test
     fun rejectedEventCodeHashReadReleasesSlot() {
         rejectRead("eventCodeHashCharUuid")
@@ -332,6 +642,26 @@ internal class BarnardGattExchangeTest {
             val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
             assertTrue(budget.retryDue(peer.address, System.currentTimeMillis() + 31_000))
         }
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun failedDisconnectAfterResolutionKeepsPeerWithoutBackoff() {
+        shadow.addDiscoverableService(service)
+        shadow.setGattCallback(object : BluetoothGattCallback() {})
+        connected()
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        reads[device.address] = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        val rpid = characteristic("rpidCharUuid").apply { setValue(ByteArray(17) { 1 }) }
+        callback.onCharacteristicRead(gatt, rpid, BluetoothGatt.GATT_SUCCESS)
+        assertTrue(reads.isEmpty())
+        assertSame(gatt, field("activeGatt").get(controller))
+
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_FAILURE, BluetoothProfile.STATE_DISCONNECTED)
+        assertNull(field("activeGatt").get(controller))
+        assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
+        assertNull((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
     }
 
     @Test
