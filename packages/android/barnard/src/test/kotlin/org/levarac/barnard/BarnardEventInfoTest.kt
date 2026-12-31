@@ -12,6 +12,18 @@ import org.junit.Test
 
 class BarnardEventInfoTest {
     @Test
+    fun emitterMeasuresAndEncodesTheNormalizedDisplayName() {
+        val code = "CORE-SPLIT-80"
+        val hash = BarnardCrypto.computeEventCodeHash(code)
+        val decomposed = "A\u030A".repeat(32)
+        BarnardEventInfoCodec.validateEventDisplayName(decomposed)
+        assertArrayEquals(
+            BarnardEventInfoCodec.serialize(code, "Å".repeat(32), hash),
+            BarnardEventInfoCodec.serialize(code, decomposed, hash),
+        )
+    }
+
+    @Test
     fun rejectedLookupsDoNotExtendDiscoverySession() {
         val budget = BarnardEventInfoRetryBudget()
         assertEquals(true, budget.canStart("first", 0L))
