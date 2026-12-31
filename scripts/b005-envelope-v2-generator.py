@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import hmac
 import json
+import unicodedata
 from pathlib import Path
 
 
@@ -95,6 +96,7 @@ def point_mul(scalar, point=G):
 def decompress_public_key(encoded: bytes):
     assert len(encoded) == 33 and encoded[0] in (2, 3)
     x = int.from_bytes(encoded[1:], "big")
+    assert x < P
     y = pow((pow(x, 3, P) + 7) % P, (P + 1) // 4, P)
     if (y & 1) != (encoded[0] & 1):
         y = P - y
@@ -138,7 +140,8 @@ def build_envelope(common: dict, item: dict, certificate: bytes = b"") -> bytes:
         + b"\x02" + bytes.fromhex(common["event_code_hash"])
         + bytes([len(name)]) + name + bytes([len(certificate)]) + certificate
     )
-    return body + bytes.fromhex(item["signature"])
+    digest = hashlib.sha256(common["domain_separation_tag"].encode() + body).digest()
+    return body + sign_digest(item["test_scalar"], digest)
 
 
 def sign_digest(scalar: int, digest: bytes, *, reject_first=False) -> bytes:
@@ -203,77 +206,114 @@ def validate_ecdsa_profile() -> None:
     assert recover_public_key(digest, signature) == public_key
 
 
-def validate_delegation_certificate(common: dict, certificate: bytes) -> None:
-    assert certificate[:2] == bytes.fromhex("d284") and len(certificate) == 222
-    protected = certificate[4:65]
-    payload = certificate[68:156]
-    signature = certificate[157:]
-    assert certificate[65:68] == bytes.fromhex("a05858")
-    assert len(signature) == 65 and signature[0] == 0x40
-    signature = signature[1:]
-    expected_protected = (
-        bytes.fromhex("a301382e03782c")
-        + b"application/vnd.levarac.delegation-cert+cbor"
-        + bytes.fromhex("0448f5df3c6eefaf5217")
-    )
-    assert protected == expected_protected
-    assert payload[:3] == bytes.fromhex("a60101")
-    assert payload[1:38].hex() == "0101025820" + common["event_id"]
-    assert payload[38:74].hex() == "035821" + common["delegate_public_key"]
-    assert payload[74:77] == bytes.fromhex("040105")
-    assert payload[77:88] == bytes.fromhex("1a005b8d76061a005b8d8a")
-    sig_structure = b"\x84\x6aSignature1\x58" + bytes([len(protected)]) + protected + b"\x40\x58\x58" + payload
-    digest = hashlib.sha256(sig_structure).digest()
-    assert any(
-        recover_public_key(digest, signature + bytes([recovery_id])) == bytes.fromhex(common["authority_public_key"])
-        for recovery_id in (0, 1)
-    )
+def kid(key: bytes) -> bytes:
+    return hashlib.sha256(b"levarac:cose-kid:v1\0" + key).digest()[:8]
 
 
-def validate(common: dict, v1: bytes, v2: bytes) -> None:
+def certificate_digest(protected: bytes, payload: bytes) -> bytes:
+    return hashlib.sha256(b"\x84\x6aSignature1\x58\x3d" + protected + b"\x40\x58\x58" + payload).digest()
+
+
+def build_certificate(data: dict) -> bytes:
+    item = data["v2"]
+    protected = (bytes.fromhex("a301382e03782c") + b"application/vnd.levarac.delegation-cert+cbor"
+                 + b"\x04\x48" + kid(bytes.fromhex(data["authority_public_key"])))
+    payload = (bytes.fromhex("a60101025820" + data["event_id"] + "035821" + item["delegate_public_key"])
+               + bytes.fromhex("0401051a") + item["enin_start"].to_bytes(4, "big")
+               + b"\x06\x1a" + item["enin_end"].to_bytes(4, "big"))
+    signature = sign_digest(data["v1"]["test_scalar"], certificate_digest(protected, payload))
+    return b"\xd2\x84\x58\x3d" + protected + b"\xa0\x58\x58" + payload + b"\x58\x40" + signature[:64]
+
+
+def parse_certificate(cert: bytes, keys, event_id: bytes, current: int):
+    """Decode the fixed-width COSE profile used by the delegate fixture."""
+    assert len(cert) == 222 and cert[:4] == bytes.fromhex("d284583d")
+    assert cert[65:68] == bytes.fromhex("a05858") and cert[156:158] == b"\x58\x40"
+    protected, payload = cert[4:65], cert[68:156]
+    assert protected[:-8] == bytes.fromhex("a301382e03782c") + b"application/vnd.levarac.delegation-cert+cbor\x04\x48"
+    matches = [key for key in keys if kid(key) == protected[-8:]]
+    assert len(matches) == 1
+    assert payload[:6] == bytes.fromhex("a60101025820") and payload[6:38] == event_id
+    assert payload[38:41] == bytes.fromhex("035821")
+    delegate = payload[41:74]
+    decompress_public_key(delegate)
+    assert payload[74:78] == bytes.fromhex("0401051a") and payload[82:84] == b"\x06\x1a"
+    assert int.from_bytes(payload[78:82], "big") <= current <= int.from_bytes(payload[84:], "big"), "certificate window"
+    return delegate, matches[0], certificate_digest(protected, payload)
+
+
+def verify_container(container: bytes, current: int):
+    """Check a conformance container offline, before comparing it to the fixture."""
+    assert container[:1] == b"\x03", "format"
+    assert 4 <= len(container) <= 512 and int.from_bytes(container[2:4], "big") == len(container) - 4, "length"
+    assert container[1] <= 2, "hop"
+    body, signature = container[4:-65], container[-65:]
+    assert len(body) >= 134 and body[0] == 1
+    count = body[73]
+    assert 1 <= count <= 8
+    end = 74 + 33 * count
+    assert len(body) >= end + 27
+    keys = [body[i:i+33] for i in range(74, end, 33)]
+    assert keys == sorted(set(keys))
+    for key in keys:
+        decompress_public_key(key)
+    fields = body[end:]
+    assert fields[0] in (0, 1) and fields[1:3] != bytes(2) and fields[15] == 2
+    size = fields[24]
+    assert 1 <= size <= 64 and len(fields) >= 26 + size
+    cert = fields[26 + size:]
+    assert len(cert) == fields[25 + size]
+    name = fields[25:25 + size].decode("utf-8")
+    assert unicodedata.normalize("NFC", name) == name
+    assert all(ord(c) > 31 and ord(c) != 127 for c in name)
+
+    key_set = b"\xa3\x01\x01\x02" + bytes([0x80 | count]) + b"".join(b"\x58\x21" + k for k in keys) + b"\x03\x01"
+    digest = hashlib.sha256(b"levarac:event-key-set-digest:v1\0" + key_set).digest()
+    event_id = keccak256(keccak256(b"levarac:event:v1") + bytes(12) + body[1:21]
+                         + bytes(12) + body[21:73] + digest)
+    if cert:
+        delegate, issuer, cert_digest = parse_certificate(cert, keys, event_id, current)
+    if fields[0] == 0:
+        assert hashlib.sha256(event_id.hex().encode()).digest()[:8] == fields[16:24]
+    start, through, expires = (int.from_bytes(fields[i:i+4], "big") for i in (3, 7, 11))
+    assert start <= current < expires <= through and expires - start <= 12, "signed window"
+
+    if cert:
+        assert any(recover_public_key(cert_digest, cert[-64:] + bytes([v])) == issuer for v in (0, 1))
+    signer = recover_public_key(hashlib.sha256(b"barnard-b005-event-info:v1" + body).digest(), signature)
+    assert signer in ([delegate] if cert else keys)
+    return event_id.hex(), signer.hex(), digest.hex()
+
+
+def validate(common: dict, v1: bytes, v2: bytes):
     assert keccak256(b"") == bytes.fromhex("c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470")
-    key_set = bytes.fromhex("a3010102815821" + common["authority_public_key"] + "0301")
-    assert hashlib.sha256(b"levarac:event-key-set-digest:v1\0" + key_set).hexdigest() == common["event_key_set_digest"]
-    preimage = keccak256(b"levarac:event:v1") + bytes.fromhex("00" * 12 + common["registrar"] + "00" * 12 + common["anchor_operator"] + common["nonce"] + common["event_key_set_digest"])
-    assert keccak256(preimage).hex() == common["event_id"]
-    for envelope, expected_key, current, hop in ((v1, common["authority_public_key"], 6000000, 0), (v2, common["delegate_public_key"], 6000000, 1)):
-        assert len(envelope) <= 508 and envelope[:1] == b"\x01"
-        container = bytes([3, hop]) + len(envelope).to_bytes(2, "big") + envelope
-        assert len(container) <= 512 and container[0] == 3 and container[1] == hop
-        assert int.from_bytes(container[2:4], "big") == len(envelope)
-        digest = hashlib.sha256(b"barnard-b005-event-info:v1" + envelope[:-65]).digest()
-        assert recover_public_key(digest, envelope[-65:]).hex() == expected_key
-        valid_from = int.from_bytes(envelope[110:114], "big")
-        valid_through = int.from_bytes(envelope[114:118], "big")
-        relay_expires = int.from_bytes(envelope[118:122], "big")
-        assert valid_from <= current < relay_expires <= valid_through
-        assert relay_expires - valid_from <= 12
-        assert hashlib.sha256(common["event_id"].encode()).hexdigest()[:16] == common["event_code_hash"]
-        name_length = envelope[131]
-        certificate_length = envelope[132 + name_length]
-        assert 1 <= name_length <= 64
-        assert 0 <= certificate_length <= 255
-        assert 133 + name_length + certificate_length + 65 == len(envelope)
-        if certificate_length:
-            certificate = envelope[133 + name_length:133 + name_length + certificate_length]
-            assert certificate_length == 222
-            assert bytes.fromhex(common["delegate_public_key"]) in certificate
-            validate_delegation_certificate(common, certificate)
-    assert v1[0] == 1 and v2[0] == 1
     assert len(v1) == 256 and len(v2) == 438
-    assert bytes.fromhex(common["negative_census_v2_prefix"])[:1] != b"\x03"
-    validate_ecdsa_profile()
+    containers = []
+    for hop, envelope, expected_key in ((0, v1, common["authority_public_key"]), (1, v2, common["delegate_public_key"])):
+        container = bytes([3, hop]) + len(envelope).to_bytes(2, "big") + envelope
+        assert verify_container(container, 6000000) == (common["event_id"], expected_key, common["event_key_set_digest"])
+        containers.append(container)
+    prefix = bytes.fromhex(common["negative_census_v2_prefix"])
+    try:
+        verify_container(prefix.ljust(340, b"\x00"), 6000000)
+    except AssertionError as error:
+        if str(error) != "format":
+            raise
+    else:
+        raise AssertionError("accepted census payload")
+    return containers
 
 
 def render(data: dict) -> str:
+    validate_ecdsa_profile()
     common = data
     key_set = "a3010102815821" + common["authority_public_key"] + "0301"
     digest = hashlib.sha256(b"levarac:event-key-set-digest:v1\0" + bytes.fromhex(key_set)).hexdigest()
-    v1 = build_envelope(common, {**data["v1"], "signature": data["v1"]["signature"]})
-    v2 = build_envelope(common, {**data["v1"], **data["v2"], "signature": data["v2"]["signature"]}, bytes.fromhex(data["v2"]["delegation_cert"]))
-    validate({**common, "event_key_set_digest": digest, "delegate_public_key": data["v2"]["delegate_public_key"]}, v1, v2)
-    c1 = b"\x03\x00" + len(v1).to_bytes(2, "big") + v1
-    c2 = b"\x03\x01" + len(v2).to_bytes(2, "big") + v2
+    certificate = build_certificate(data)
+    v1 = build_envelope(common, data["v1"])
+    v2 = build_envelope(common, {**data["v1"], **data["v2"]}, certificate)
+    c1, c2 = validate({**common, "event_key_set_digest": digest,
+                       "delegate_public_key": data["v2"]["delegate_public_key"]}, v1, v2)
     return "\n".join([
         "# B005 v2 signed envelope conformance vectors (barnard issue 122, spec 134 relay)",
         "# Format: see test-vectors/README.md. Hex is lowercase, no 0x.", "#",
@@ -295,20 +335,20 @@ def render(data: dict) -> str:
         "registrar=" + data["registrar"], "anchor_operator=" + data["anchor_operator"], "nonce=" + data["nonce"],
         "authority_public_key=" + data["authority_public_key"], "event_key_set_bytes=" + key_set,
         "event_key_set_digest=" + digest, "event_id=" + data["event_id"], "open_code_v1=" + data["event_id"],
-        "event_code_hash=" + data["event_code_hash"], "cose_kid_domain=levarac:cose-kid:v1\\0", "cose_kid_authority=f5df3c6eefaf5217", "",
+        "event_code_hash=" + data["event_code_hash"], "cose_kid_domain=levarac:cose-kid:v1\\0", "cose_kid_authority=" + kid(bytes.fromhex(data["authority_public_key"])).hex(), "",
         "# --- vector 1: authority-direct mode (cert_length = 0), hop 0 ---",
         "v1_join_mode=0", "v1_enin_seconds=" + str(data["v1"]["enin_seconds"]),
         "v1_valid_from_enin=" + str(data["v1"]["valid_from_enin"]), "v1_valid_through_enin=" + str(data["v1"]["valid_through_enin"]),
         "v1_relay_expires_at_enin=" + str(data["v1"]["relay_expires_at_enin"]), "v1_display_name=" + data["v1"]["display_name"],
         "v1_display_name_bytes=" + str(len(data["v1"]["display_name"].encode())),
         "v1_signature_digest=" + hashlib.sha256(b"barnard-b005-event-info:v1" + v1[:-65]).hexdigest(),
-        "v1_signature_r_s_v=" + data["v1"]["signature"], "v1_envelope=" + v1.hex(), "v1_envelope_length=" + str(len(v1)), "v1_container=" + c1.hex(), "v1_container_length=" + str(len(c1)), "",
+        "v1_signature_r_s_v=" + v1[-65:].hex(), "v1_envelope=" + v1.hex(), "v1_envelope_length=" + str(len(v1)), "v1_container=" + c1.hex(), "v1_container_length=" + str(len(c1)), "",
         "# --- vector 2: delegate mode, cert byte-identical to the parallax bundle copy, hop 1 ---",
-        "v2_delegation_cert=" + data["v2"]["delegation_cert"], "v2_delegation_cert_length=" + str(len(bytes.fromhex(data["v2"]["delegation_cert"]))),
+        "v2_delegation_cert=" + certificate.hex(), "v2_delegation_cert_length=" + str(len(certificate)),
         "v2_delegate_public_key=" + data["v2"]["delegate_public_key"], "v2_display_name=" + data["v2"]["display_name"],
         "v2_display_name_bytes=" + str(len(data["v2"]["display_name"].encode())),
         "v2_signature_digest=" + hashlib.sha256(b"barnard-b005-event-info:v1" + v2[:-65]).hexdigest(),
-        "v2_signature_r_s_v=" + data["v2"]["signature"], "v2_envelope=" + v2.hex(), "v2_envelope_length=" + str(len(v2)), "v2_container=" + c2.hex(), "v2_container_length=" + str(len(c2)), "",
+        "v2_signature_r_s_v=" + v2[-65:].hex(), "v2_envelope=" + v2.hex(), "v2_envelope_length=" + str(len(v2)), "v2_container=" + c2.hex(), "v2_container_length=" + str(len(c2)), "",
         "# --- negative: census v2 payload must not parse as a relay container ---",
         "# Census v2 (specs/123-128) begins 0x02; a relay container begins 0x03. Even if the",
         "# leading byte were accepted, the length field would not end at the value boundary.",
@@ -317,6 +357,8 @@ def render(data: dict) -> str:
 
 
 def main() -> int:
+    if not __debug__:
+        raise SystemExit("Vector checks require Python assertions")
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--output", type=Path)
