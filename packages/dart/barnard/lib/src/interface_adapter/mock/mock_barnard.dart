@@ -239,6 +239,7 @@ class MockBarnard implements BarnardClient {
   @override
   Future<void> joinEvent(String eventCode) async {
     _ensureNotDisposed();
+    _clearAggregation();
     _currentEventCode = eventCode;
     _currentTek = BarnardCrypto.deriveTekForEvent(_deviceSecret, eventCode);
 
@@ -252,6 +253,7 @@ class MockBarnard implements BarnardClient {
   Future<void> leaveEvent() async {
     _ensureNotDisposed();
     final String? leftEvent = _currentEventCode;
+    _clearAggregation();
     _currentEventCode = null;
     _currentTek = BarnardCrypto.deriveTekForAnonymous(_deviceSecret);
 

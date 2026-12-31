@@ -379,3 +379,5 @@ rejects incomplete records with a format error. The client forwards errors
 to the corresponding stream without buffering the record.
 Both `detection` and `rssi_update` require integer `rssi` and `enin`, including when either is zero.
 An absent or unknown event type is a format error and cannot produce a detection.
+
+The mock starts a fresh RSSI summary and push interval on join and leave.
