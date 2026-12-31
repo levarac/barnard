@@ -81,6 +81,7 @@ async def _probe(device) -> int:
                         f"  READ  {label:20s}: OK, {len(value)} bytes, hex={value.hex()}"
                     )
                 except Exception as exc:
+                    any_unexpected = 1
                     print(f"  READ  {label:20s}: FAILED ({exc})")
 
                 # 2. Write 4 arbitrary bytes — should be rejected with
