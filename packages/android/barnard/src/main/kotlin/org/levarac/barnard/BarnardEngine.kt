@@ -707,6 +707,20 @@ public class BarnardEngine(private val appContext: Context) {
     public fun getPermissionStatus(): BarnardPermissionStatus = permissionStatusPayload()
 
     public fun requestPermissions(callback: (BarnardPermissionResult) -> Unit) {
+        if (pendingPermissionCallback != null) {
+            emitDebug("warn", "request_permissions_already_in_progress", null)
+            callback(
+                BarnardPermissionResult.Failed(
+                    BarnardPermissionError(
+                        code = "E_PERMISSION_REQUEST_IN_PROGRESS",
+                        message = "A Barnard permission request is already in progress",
+                        status = permissionStatusPayload(),
+                    )
+                )
+            )
+            return
+        }
+
         val missing = requiredRuntimePermissions().filter { !hasPermission(it) }
         if (missing.isEmpty()) {
             callback(BarnardPermissionResult.Granted(permissionStatusPayload()))
@@ -726,20 +740,6 @@ public class BarnardEngine(private val appContext: Context) {
                     BarnardPermissionError(
                         code = "E_NO_ACTIVITY",
                         message = "requestPermissions requires an attached Activity",
-                        status = permissionStatusPayload(),
-                    )
-                )
-            )
-            return
-        }
-
-        if (pendingPermissionCallback != null) {
-            emitDebug("warn", "request_permissions_already_in_progress", null)
-            callback(
-                BarnardPermissionResult.Failed(
-                    BarnardPermissionError(
-                        code = "E_PERMISSION_REQUEST_IN_PROGRESS",
-                        message = "A Barnard permission request is already in progress",
                         status = permissionStatusPayload(),
                     )
                 )
