@@ -196,7 +196,7 @@ internal class BarnardPluginTest {
         }
     }
 
-    private class RecordingResult(private val expectedError: String? = null) : MethodChannel.Result {
+    internal class RecordingResult(private val expectedError: String? = null) : MethodChannel.Result {
         var value: Any? = null
 
         override fun success(result: Any?) {

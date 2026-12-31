@@ -364,8 +364,15 @@ final class BarnardBleController: NSObject {
     beaconChain: BarnardCrypto.BeaconChainConfig,
     eventCode: String?
   ) {
+    let seconds = min(max(eninSeconds, 12), 3600)
+    if self.eninMode != eninMode || self.eninSeconds != seconds
+      || self.beaconChain.chainId != beaconChain.chainId
+      || self.beaconChain.genesisUnixSeconds != beaconChain.genesisUnixSeconds
+      || self.beaconChain.slotSeconds != beaconChain.slotSeconds {
+      resetPeerDiscoveryState(reason: "configure")
+    }
     self.eninMode = eninMode
-    self.eninSeconds = min(max(eninSeconds, 12), 3600)
+    self.eninSeconds = seconds
     self.beaconChain = beaconChain
 
     if let eventCode, !eventCode.isEmpty, eventCode != rpid.eventCode {
@@ -423,6 +430,7 @@ final class BarnardBleController: NSObject {
     discoveryGeneration &+= 1
     connectQueue.removeAll()
     if let active = activePeripheral {
+      active.delegate = nil
       centralManager?.cancelPeripheralConnection(active)
     }
     activePeripheral = nil
@@ -1226,9 +1234,10 @@ extension BarnardBleController: CBPeripheralDelegate {
             "max": maxB004ReadRetries,
             "error": error.localizedDescription,
           ])
+          let generation = discoveryGeneration
           DispatchQueue.main.asyncAfter(deadline: .now() + b004ReadRetryDelaySeconds) { [weak self, weak peripheral] in
             guard let self = self, let peripheral = peripheral else { return }
-            guard self.activePeripheral?.identifier == id else { return }
+            guard generation == self.discoveryGeneration, self.activePeripheral?.identifier == id else { return }
             peripheral.readValue(for: characteristic)
           }
           return

@@ -11,6 +11,7 @@ import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothProfile
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import io.flutter.plugin.common.MethodCall
 import java.util.UUID
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -128,6 +129,27 @@ internal class BarnardGattExchangeTest {
         val deadline = until.getValue(device.address)
         callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_FAILURE, BluetoothProfile.STATE_DISCONNECTED)
         assertTrue(until.getValue(device.address) == deadline)
+    }
+
+    @Test
+    fun reconfiguringTimingRetiresInFlightRead() {
+        shadow.addDiscoverableService(service)
+        shadow.setGattCallback(object : BluetoothGattCallback() {})
+        connected()
+        armWatchdog()
+        controller.onMethodCall(
+            MethodCall("configure", mapOf("eninSeconds" to 300)), BarnardPluginTest.RecordingResult()
+        )
+        assertSame(gatt, field("activeGatt").get(controller))
+
+        controller.onMethodCall(
+            MethodCall("configure", mapOf("eninSeconds" to 600)), BarnardPluginTest.RecordingResult()
+        )
+        assertTrue(shadow.isClosed)
+        assertNull(field("activeGatt").get(controller))
+        assertNull(field("connectWatchdog").get(controller))
+        callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+        assertTrue((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>).isEmpty())
     }
 
     private fun armWatchdog() {

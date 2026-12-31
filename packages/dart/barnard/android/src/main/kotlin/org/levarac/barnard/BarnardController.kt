@@ -419,26 +419,32 @@ internal class BarnardController(
         get() = eventCode != null
 
     private fun configure(args: Map<*, *>) {
-        synchronized(this) {
-            eninMode = when (args["eninMode"] as? String) {
-                "beaconSlot" -> BarnardCrypto.EninMode.BEACON_SLOT
-                else -> BarnardCrypto.EninMode.FIXED_LENGTH
+        val mode = when (args["eninMode"] as? String) {
+            "beaconSlot" -> BarnardCrypto.EninMode.BEACON_SLOT
+            else -> BarnardCrypto.EninMode.FIXED_LENGTH
+        }
+        val seconds = ((args["eninSeconds"] as? Number)?.toLong() ?: 300L).coerceIn(12L, 3600L)
+        val chain = args["beaconChain"] as? Map<*, *>
+        val config = BarnardCrypto.BeaconChainConfig(
+            chainId = chain?.get("chainId") as? String ?: "mainnet",
+            genesisUnixSeconds = (chain?.get("genesisUnixSeconds") as? Number)?.toLong() ?: 1606824023L,
+            slotSeconds = (chain?.get("slotSeconds") as? Number)?.toLong() ?: 12L,
+        )
+
+        synchronized(gattCallback) {
+            if (eninMode != mode || eninSeconds != seconds || beaconChain != config) {
+                resetPeerDiscoveryState("configure")
+                synchronized(this) {
+                    eninMode = mode
+                    eninSeconds = seconds
+                    beaconChain = config
+                }
             }
-            eninSeconds = ((args["eninSeconds"] as? Number)?.toLong() ?: 300L).coerceIn(12L, 3600L)
-
-            val chain = args["beaconChain"] as? Map<*, *>
-            beaconChain = BarnardCrypto.BeaconChainConfig(
-                chainId = chain?.get("chainId") as? String ?: "mainnet",
-                genesisUnixSeconds = (chain?.get("genesisUnixSeconds") as? Number)?.toLong() ?: 1606824023L,
-                slotSeconds = (chain?.get("slotSeconds") as? Number)?.toLong() ?: 12L,
-            )
+            (args["eventCode"] as? String)?.let { code ->
+                if (code.isNotEmpty() && code != eventCode) joinEvent(code)
+            }
+            knownPeers.clear()
         }
-
-        (args["eventCode"] as? String)?.let { code ->
-            if (code.isNotEmpty() && code != eventCode) joinEvent(code)
-        }
-
-        knownPeers.clear()
         emitDebug("info", "configure", mapOf(
             "eninMode" to eninModeName(),
             "eninSeconds" to eninSeconds,
@@ -542,7 +548,6 @@ internal class BarnardController(
         }
         scanCallback = null
         isScanning = false
-        cancelConnectWatchdog()
         resetPeerDiscoveryState("scan_stop")
 
         emitState("scan_stop")
@@ -550,6 +555,7 @@ internal class BarnardController(
     }
 
     private fun resetPeerDiscoveryState(reason: String): Unit = synchronized(gattCallback) {
+        cancelConnectWatchdog()
         mainHandler.removeCallbacksAndMessages(retryToken)
         connectQueue.clear()
         activeGatt?.close()
