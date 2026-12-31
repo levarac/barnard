@@ -28,6 +28,10 @@ class BarnardIdentity: NSObject {
     resolve: RCTPromiseResolveBlock,
     reject: RCTPromiseRejectBlock
   ) {
+    guard isHex(bytesHex) else {
+      reject("E_SIGN", "Invalid hexadecimal bytes", nil)
+      return
+    }
     let keyPair = BarnardSigning.deriveSigningKeyPair(deviceSecret: getOrCreateDeviceSecret(), eventCode: eventCode)
     let messageHash = Data(SHA256.hash(data: hexToBytes(bytesHex)))
     let sig = BarnardSigning.signRecoverable(privateKey: keyPair.privateKey, messageHash32: messageHash)
@@ -47,6 +51,10 @@ class BarnardIdentity: NSObject {
     resolve: RCTPromiseResolveBlock,
     reject: RCTPromiseRejectBlock
   ) {
+    guard isHex(eventIdHashHex), challengeHex.map(isHex) ?? true else {
+      reject("E_PROVE_RPID_OWNERSHIP", "Invalid hexadecimal proof input", nil)
+      return
+    }
     let proof = BarnardSigning.proveRpidOwnership(
       deviceSecret: getOrCreateDeviceSecret(),
       eventCode: eventCode,
@@ -70,6 +78,10 @@ class BarnardIdentity: NSObject {
     resolve: RCTPromiseResolveBlock,
     reject: RCTPromiseRejectBlock
   ) {
+    guard isHex(displayIdHex) else {
+      reject("E_PROVE_KEY_BINDING", "Invalid hexadecimal display ID", nil)
+      return
+    }
     let eventCodeHash = BarnardCrypto.computeEventCodeHash(eventCode)
     let sig = BarnardSigning.signKeyBinding(
       deviceSecret: getOrCreateDeviceSecret(),
@@ -84,17 +96,21 @@ class BarnardIdentity: NSObject {
     ])
   }
 
-  private func hexToBytes(_ hex: String) -> Data {
-    var clean = hex
-    if clean.count % 2 != 0 { clean = "0" + clean }
-    var bytes = [UInt8]()
-    var idx = clean.startIndex
-    while idx < clean.endIndex {
-      let next = clean.index(idx, offsetBy: 2)
-      bytes.append(UInt8(clean[idx..<next], radix: 16) ?? 0)
-      idx = next
+  private func isHex(_ hex: String) -> Bool {
+    hex.utf8.count.isMultiple(of: 2) && hex.utf8.allSatisfy {
+      (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
     }
-    return Data(bytes)
+  }
+
+  private func hexToBytes(_ hex: String) -> Data {
+    var bytes = Data()
+    var index = hex.startIndex
+    while index < hex.endIndex {
+      let next = hex.index(index, offsetBy: 2)
+      bytes.append(UInt8(hex[index..<next], radix: 16)!)
+      index = next
+    }
+    return bytes
   }
 
   // Same storage key as BarnardRpidGenerator.getOrCreateDeviceSecret — see

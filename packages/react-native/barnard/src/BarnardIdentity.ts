@@ -1,6 +1,12 @@
 import { BarnardIdentityModule } from './NativeBarnardIdentity';
 import type { BarnardSignature, RpidOwnershipProof } from './types';
 
+function requireHex(value: string, field: string): void {
+  if (typeof value !== 'string' || value.length % 2 !== 0 || /[^0-9a-fA-F]/.test(value)) {
+    throw new TypeError(`${field} must contain whole hexadecimal bytes`);
+  }
+}
+
 /**
  * Barnard's per-event device signing identity (barnard#65).
  *
@@ -43,6 +49,7 @@ export class BarnardIdentity {
    * ECDSA signing.
    */
   async sign(eventCode: string, bytesHex: string): Promise<BarnardSignature> {
+    requireHex(bytesHex, 'bytesHex');
     return BarnardIdentityModule.sign(eventCode, bytesHex);
   }
 

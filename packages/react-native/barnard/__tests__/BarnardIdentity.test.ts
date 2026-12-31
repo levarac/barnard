@@ -163,3 +163,11 @@ describe('BarnardIdentity.proveKeyBinding (barnard#63 acceptance criterion 3)', 
     expect(sig.r).toMatch(/^[0-9a-f]{64}$/);
   });
 });
+
+it('rejects malformed signing bytes before calling native', async () => {
+  const { BarnardIdentity, nativeModule } = setup();
+  for (const value of ['abc', 'gg', '-1']) {
+    await expect(new BarnardIdentity().sign('event', value)).rejects.toThrow();
+  }
+  expect(nativeModule.sign).not.toHaveBeenCalled();
+});
