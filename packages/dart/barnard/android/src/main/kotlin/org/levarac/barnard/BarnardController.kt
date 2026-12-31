@@ -958,8 +958,14 @@ internal class BarnardController(
         }
 
         pendingPermissionResult = result
+        try {
+            currentActivity.requestPermissions(requestable.toTypedArray(), permissionRequestCode)
+        } catch (e: Exception) {
+            pendingPermissionResult = null
+            result.error("E_REQUEST_PERMISSIONS", e.message, null)
+            return
+        }
         markPermissionsRequested(requestable)
-        currentActivity.requestPermissions(requestable.toTypedArray(), permissionRequestCode)
     }
 
     private fun openAppSettings() {
