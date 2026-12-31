@@ -256,27 +256,23 @@ final class LabRunner {
 
   // MARK: Finishing
 
+  static func timeoutResult(found: Int, expected: Int, seconds: Double, blocker: String?)
+    -> (LabExit, String, String)
+  {
+    // A zero-peer hold still needs a usable radio.
+    if let blocker { return (.bluetoothUnavailable, "ERROR", blocker) }
+    let peers = "peers=\(found) expected=\(expected)"
+    if found >= expected { return (.pass, "PASS", peers) }
+    return (.rendezvousNotMet, "FAIL", "timeout after \(Int(seconds))s \(peers)")
+  }
+
   private func finishOnTimeout() {
     guard !finished else { return }
-    // `--expect-peers 0` is a hold: advertise (or scan) for the whole timeout
-    // and pass, which is what a Mac does while phones look for it. Checking the
-    // condition here rather than only on each new peer is what makes that work.
-    if foundPeers.count >= options.expectPeers {
-      finish(.pass, "PASS", "peers=\(foundPeers.count) expected=\(options.expectPeers)")
-      return
-    }
-    // A timeout is only a rendezvous failure when the radio was actually
-    // usable. Anything else is a harness problem the lab host has to fix, and
-    // must not be reported as a failed radio test.
-    if let blocker = bluetoothBlocker() {
-      finish(.bluetoothUnavailable, "ERROR", blocker)
-      return
-    }
-    finish(
-      .rendezvousNotMet,
-      "FAIL",
-      "timeout after \(Int(options.timeoutSeconds))s peers=\(foundPeers.count) expected=\(options.expectPeers)"
+    let (code, verdict, detail) = Self.timeoutResult(
+      found: foundPeers.count, expected: options.expectPeers,
+      seconds: options.timeoutSeconds, blocker: bluetoothBlocker()
     )
+    finish(code, verdict, detail)
   }
 
   /// Why the radio could not have worked, or nil when it could have.

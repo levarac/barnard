@@ -48,4 +48,13 @@ final class LabRunnerTests: XCTestCase {
       XCTAssertEqual(try String(contentsOf: file), "keep")
     }
   }
+
+  func testBlockedRadioCannotPassZeroPeerHold() {
+    func result(_ expected: Int, blocker: String? = nil) -> LabExit {
+      LabRunner.timeoutResult(found: 0, expected: expected, seconds: 10, blocker: blocker).0
+    }
+    XCTAssertEqual(result(0, blocker: "pending"), .bluetoothUnavailable)
+    XCTAssertEqual(result(0), .pass)
+    XCTAssertEqual(result(1), .rendezvousNotMet)
+  }
 }
