@@ -205,6 +205,24 @@ class BarnardAdoptionCensusContractTest {
     }
 
     @Test
+    fun credentialWindowAtAdoption() {
+        val vectors = AdoptionCensusVectors.load()
+        val policy = domainPolicy(vectors)
+        val input = candidateInput(vectors, qualified = 4u, eligible = 7u, observedAt = 9_990u,
+            credentialAuthorityKey = 1, windowIndex = 33uL, validFrom = 9_990uL)
+        val candidate = BarnardVerifiedCensusCandidate.decodeAndBind(input.b005Bytes, input.registryDefinition, 9_990uL)
+        for (time in listOf(9_990uL, 9_999uL)) {
+            val decision = BarnardAdoptionDecision.evaluate(listOf(candidate), policy, time)
+            assertArrayEquals(candidate.credentialId, (decision as BarnardAdoptionDecisionResult.AutoAdopt).credentialId)
+        }
+        for (time in listOf(9_989uL, 10_000uL, 10_005uL)) {
+            val decision = BarnardAdoptionDecision.evaluate(listOf(candidate), policy, time)
+            assertEquals(BarnardAdoptionFallbackReason.STALE_CANDIDATE,
+                (decision as BarnardAdoptionDecisionResult.RequiresChooser).reason)
+        }
+    }
+
+    @Test
     fun registryGateAndCrossEventMajority_chooseOnlyQualifiedOpenWinner() {
         val vectors = AdoptionCensusVectors.load()
         val policy = domainPolicy(vectors)
@@ -938,6 +956,7 @@ class BarnardAdoptionCensusContractTest {
         credentialAuthorityKey: Int,
         censusAuthorityKey: Int = 2,
         windowIndex: ULong? = null,
+        validFrom: ULong = 0uL,
     ): BoundCandidateInput {
         val credentialAuthority = authorityKey(vectors, credentialAuthorityKey)
         val censusAuthority = authorityKey(vectors, censusAuthorityKey)
@@ -947,7 +966,7 @@ class BarnardAdoptionCensusContractTest {
             eventId = sha256(credentialAuthority.publicKey),
             b004AdoptionScopeHash = vectors.bytes("b004_adoption_scope_hash"),
             displayNameHash = sha256(displayName.toByteArray(Charsets.UTF_8)),
-            validFromUnixSeconds = 0uL,
+            validFromUnixSeconds = validFrom,
             validUntilUnixSeconds = 10_000uL,
             censusWindowSeconds = vectors.int("census_window_seconds").toUInt(),
         )
