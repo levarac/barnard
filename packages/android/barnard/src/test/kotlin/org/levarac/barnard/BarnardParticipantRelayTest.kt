@@ -18,6 +18,20 @@ class BarnardParticipantRelayTest {
     @Test fun hopTwoAndRegistryGate() { val f=fixture(); assertEquals(BarnardRelayObservationResult.ACCEPTED,f.relay.observe(container(2,1),byteArrayOf(1))); finish(f); assertTrue(f.sink.served.isEmpty()); f.verify.result=BarnardRelayVerification.RadioSelfVerified; assertEquals(BarnardRelayObservationResult.REJECTED,f.relay.observe(container(0,2),byteArrayOf(2))) }
     @Test fun selectionPinExpires() { val f=fixture(); f.relay.observe(container(1,1),byteArrayOf(1)); f.relay.observe(container(0,2),byteArrayOf(2)); finish(f); assertEquals(2,f.sink.served.last()[1].toInt()); f.clock.now=300_001; f.relay.advance(); f.clock.now+=15_001; f.relay.advance(); assertEquals(1,f.sink.served.last()[1].toInt()) }
     @Test fun halfOpenEninBoundaries() { for ((n,ok) in listOf(21L to true,22L to false,23L to false)) { val f=fixture(); f.enin.value=n; assertEquals(ok,f.relay.observe(container(0,n.toInt()),byteArrayOf(1))==BarnardRelayObservationResult.ACCEPTED) } }
+    @Test fun expiredCandidatesCannotSaturateTheNextObservationBeforeAdvance() {
+        val f = fixture()
+        repeat(32) {
+            assertEquals(BarnardRelayObservationResult.ACCEPTED, f.relay.observe(container(0, it), byteArrayOf(1)))
+        }
+        assertEquals(BarnardRelayObservationResult.SATURATED, f.relay.observe(container(0, 32), byteArrayOf(1)))
+        finish(f)
+        assertTrue(f.relay.isServing)
+        f.enin.value = 22
+        f.verify.result = BarnardRelayVerification.RegistryVerified(byteArrayOf(2), 22, 34, 34)
+        assertEquals(BarnardRelayObservationResult.ACCEPTED, f.relay.observe(container(0, 32), byteArrayOf(1)))
+        assertFalse(f.relay.isServing)
+    }
+
     @Test fun validFromEninBoundaries() {
         val f9 = fixture(); f9.enin.value = 9L
         assertEquals(BarnardRelayObservationResult.REJECTED, f9.relay.observe(container(0, 9), byteArrayOf(1)))

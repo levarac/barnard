@@ -11,7 +11,12 @@ import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothProfile
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import io.flutter.plugin.common.MethodCall
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -89,6 +94,85 @@ internal class BarnardGattExchangeTest {
         assertTrue(shadow.isClosed)
     }
 
+    private fun whileBlockedBy(monitor: Any, operation: () -> Unit, check: () -> Unit) {
+        val started = CountDownLatch(1)
+        val task = FutureTask<Unit> {
+            started.countDown()
+            operation()
+        }
+        val thread = Thread(task)
+        synchronized(monitor) {
+            thread.start()
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            // Wait for contention or completion, with an upper bound even on a stalled worker.
+            for (i in 1..500) {
+                if (thread.state == Thread.State.BLOCKED || task.isDone) break
+                thread.join(10)
+            }
+            assertEquals(Thread.State.BLOCKED, thread.state)
+            check()
+        }
+        task.get(5, TimeUnit.SECONDS)
+    }
+
+    @Test
+    fun resetCanRetireQueuedPeerBeforeConcurrentPumpClaimsIt() {
+        val queued = BluetoothAdapter.getDefaultAdapter().getRemoteDevice("02:00:00:00:00:02")
+        field("activeGatt").set(controller, gatt)
+        controller.javaClass.getDeclaredMethod(
+            "enqueueConnect", android.bluetooth.BluetoothDevice::class.java
+        ).apply { isAccessible = true }.invoke(controller, queued)
+        field("activeGatt").set(controller, null)
+        val pump = controller.javaClass.getDeclaredMethod("pumpConnectQueue").apply { isAccessible = true }
+        val reset = controller.javaClass.getDeclaredMethod("resetPeerDiscoveryState", String::class.java)
+            .apply { isAccessible = true }
+        val queue = field("connectQueue").get(controller) as Collection<*>
+        assertTrue(queue.size == 1)
+        whileBlockedBy(callback, { pump.invoke(controller) }) {
+            assertTrue(queue.size == 1)
+            reset.invoke(controller, "scan_stop")
+        }
+        assertTrue(queue.isEmpty())
+        assertNull(field("activeGatt").get(controller))
+    }
+
+    @Test
+    fun coolingPeerDoesNotDelayReadyPeer() {
+        checkConnectionOrder(secondWaitMs = 0)
+    }
+
+    @Test
+    fun allCoolingPeersResumeAtFirstExpiry() {
+        checkConnectionOrder(secondWaitMs = 2_000)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun checkConnectionOrder(secondWaitMs: Long) {
+        val adapter = BluetoothAdapter.getDefaultAdapter()
+        val first = adapter.getRemoteDevice("02:00:00:00:00:02")
+        val second = adapter.getRemoteDevice("02:00:00:00:00:03")
+        val enqueue = controller.javaClass.getDeclaredMethod(
+            "enqueueConnect", android.bluetooth.BluetoothDevice::class.java
+        ).apply { isAccessible = true }
+        field("activeGatt").set(controller, gatt)
+        enqueue.invoke(controller, first)
+        enqueue.invoke(controller, second)
+        val attempts = field("lastConnectAttemptAtMs").get(controller) as MutableMap<String, Long>
+        val now = System.currentTimeMillis()
+        attempts[first.address] = now
+        if (secondWaitMs > 0) attempts[second.address] = now - 10_000 + secondWaitMs
+        field("activeGatt").set(controller, null)
+        controller.javaClass.getDeclaredMethod("pumpConnectQueue").apply { isAccessible = true }.invoke(controller)
+        if (secondWaitMs > 0) {
+            assertNull(field("activeGatt").get(controller))
+            attempts.remove(second.address)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(secondWaitMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
+        assertTrue((field("activeGatt").get(controller) as? BluetoothGatt)?.device == second)
+        assertTrue((field("connectQueue").get(controller) as Collection<*>).size == 1)
+    }
+
     @Test
     fun rejectedDiscoveryReleasesSlotWithoutDisconnectCallback() {
         // Robolectric refuses discovery when there are no discoverable services.
@@ -128,6 +212,46 @@ internal class BarnardGattExchangeTest {
         val deadline = until.getValue(device.address)
         callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_FAILURE, BluetoothProfile.STATE_DISCONNECTED)
         assertTrue(until.getValue(device.address) == deadline)
+    }
+
+    @Test
+    fun successfulDisconnectWithPendingReadUsesRecoverableBackoff() {
+        controller.javaClass.getDeclaredMethod("enqueueConnect", android.bluetooth.BluetoothDevice::class.java)
+            .apply { isAccessible = true }.invoke(controller, device)
+        val active = field("activeGatt").get(controller) as BluetoothGatt
+        val before = System.currentTimeMillis()
+        callback.onConnectionStateChange(active, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        assertNull(field("activeGatt").get(controller))
+        val until = field("resolutionBackoffUntilMs").get(controller) as Map<*, *>
+        assertTrue((until[device.address] as? Long ?: 0L) in (before + 30_000)..(System.currentTimeMillis() + 30_000))
+    }
+
+    @Test
+    fun disconnectWithoutPendingReadDoesNotBackOff() {
+        field("activeGatt").set(controller, gatt)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        assertTrue((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>).isEmpty())
+    }
+
+    @Test
+    fun reconfiguringTimingRetiresInFlightRead() {
+        shadow.addDiscoverableService(service)
+        shadow.setGattCallback(object : BluetoothGattCallback() {})
+        connected()
+        armWatchdog()
+        controller.onMethodCall(
+            MethodCall("configure", mapOf("eninSeconds" to 300)), BarnardPluginTest.RecordingResult()
+        )
+        assertSame(gatt, field("activeGatt").get(controller))
+
+        controller.onMethodCall(
+            MethodCall("configure", mapOf("eninSeconds" to 600)), BarnardPluginTest.RecordingResult()
+        )
+        assertTrue(shadow.isClosed)
+        assertNull(field("activeGatt").get(controller))
+        assertNull(field("connectWatchdog").get(controller))
+        callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+        assertTrue((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>).isEmpty())
     }
 
     private fun armWatchdog() {

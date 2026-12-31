@@ -164,7 +164,7 @@ The iOS native twin remains out of scope until iOS devices join the lab.
 - **FR-020**: Prototype `ScanConfig` / `AdvertiseConfig` MUST be minimal and have safe defaults when omitted
 - **FR-021**: Barnard MUST support connection-based data exchange via GATT as an optional fallback (connect/reconnect + minimal Read/Notify/Write)
 - **FR-022**: Barnard MUST NOT instantiate OS BLE managers during package/plugin registration if that can show a permission dialog; the first permission-triggering action MUST be controlled by the host app (`requestPermissions`, `startScan`, `startAdvertise`, or `startAuto`)
-- **FR-023**: Barnard MUST expose normalized permission status/request APIs so host apps can schedule permission prompts without duplicating platform-version-specific BLE permission lists
+- **FR-023**: Barnard MUST expose normalized permission status/request APIs so host apps can schedule permission prompts without duplicating platform-version-specific BLE permission lists. Each pending permission request MUST complete exactly once, including when the host disposes the bridge during a permission prompt. If a host has not forwarded a permission result and all required permissions are now granted, a new request MUST complete both the pending and the new request with the granted status.
 
 ### Platform Requirements
 

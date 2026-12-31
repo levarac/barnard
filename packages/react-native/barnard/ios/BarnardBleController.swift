@@ -72,6 +72,8 @@ final class BarnardBleController: NSObject {
   private var pendingBoundaryRetryPeripherals: [UUID: CBPeripheral] = [:]
   private var boundaryRetryBudget = BarnardV2Policy.BoundaryRetryBudget()
   private var activePeripheral: CBPeripheral?
+  private var activeDidConnect = false
+  private let cancelledConnections = NSHashTable<CBPeripheral>(options: [.weakMemory, .objectPointerPersonality])
 
   private let maxConcurrentConnections = 1
   private let cooldownPerPeerSeconds: TimeInterval = 10
@@ -83,7 +85,7 @@ final class BarnardBleController: NSObject {
   // the queue.
   private let connectTimeoutSeconds: TimeInterval = 8
   private var connectWatchdog: DispatchWorkItem?
-  private var connectCooldownWorkItem: DispatchWorkItem?
+  private var connectCooldown: (deadline: DispatchTime, work: DispatchWorkItem)?
 
   private var peripheralCharacteristics: [UUID: [CBUUID: CBCharacteristic]] = [:]
   private var peripheralReadValues: [UUID: PeripheralGattValues] = [:]
@@ -364,8 +366,15 @@ final class BarnardBleController: NSObject {
     beaconChain: BarnardCrypto.BeaconChainConfig,
     eventCode: String?
   ) {
+    let seconds = min(max(eninSeconds, 12), 3600)
+    if self.eninMode != eninMode || self.eninSeconds != seconds
+      || self.beaconChain.chainId != beaconChain.chainId
+      || self.beaconChain.genesisUnixSeconds != beaconChain.genesisUnixSeconds
+      || self.beaconChain.slotSeconds != beaconChain.slotSeconds {
+      resetPeerDiscoveryState(reason: "configure")
+    }
     self.eninMode = eninMode
-    self.eninSeconds = min(max(eninSeconds, 12), 3600)
+    self.eninSeconds = seconds
     self.beaconChain = beaconChain
 
     if let eventCode, !eventCode.isEmpty, eventCode != rpid.eventCode {
@@ -423,6 +432,8 @@ final class BarnardBleController: NSObject {
     discoveryGeneration &+= 1
     connectQueue.removeAll()
     if let active = activePeripheral {
+      active.delegate = nil
+      cancelledConnections.add(active)
       centralManager?.cancelPeripheralConnection(active)
     }
     activePeripheral = nil
@@ -606,6 +617,7 @@ final class BarnardBleController: NSObject {
 
       guard let p = peripheralsById[nextId] else { continue }
       activePeripheral = p
+      activeDidConnect = false
       lastConnectAttemptAt[nextId] = now
       peripheralReadValues[nextId] = PeripheralGattValues()
       b004ReadRetries[nextId] = 0
@@ -646,6 +658,7 @@ final class BarnardBleController: NSObject {
         }
         self.finishConnection(pinned)
       }
+      self.cancelledConnections.add(pinned)
       self.activePeripheral = nil
       self.schedulePendingBoundaryRetry(id)
       self.pumpConnectQueue()
@@ -663,19 +676,21 @@ final class BarnardBleController: NSObject {
   }
 
   private func scheduleConnectQueuePump(after delay: TimeInterval) {
-    guard connectCooldownWorkItem == nil else { return }
+    let deadline = DispatchTime.now() + delay
+    if let pending = connectCooldown, pending.deadline <= deadline { return }
+    cancelConnectCooldownWorkItem()
     let work = DispatchWorkItem { [weak self] in
       guard let self = self else { return }
-      self.connectCooldownWorkItem = nil
+      self.connectCooldown = nil
       self.pumpConnectQueue()
     }
-    connectCooldownWorkItem = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    connectCooldown = (deadline, work)
+    DispatchQueue.main.asyncAfter(deadline: deadline, execute: work)
   }
 
   private func cancelConnectCooldownWorkItem() {
-    connectCooldownWorkItem?.cancel()
-    connectCooldownWorkItem = nil
+    connectCooldown?.work.cancel()
+    connectCooldown = nil
   }
 
   private func isResolutionBackedOff(_ id: UUID, now: Date) -> Bool {
@@ -1101,18 +1116,20 @@ extension BarnardBleController: CBCentralManagerDelegate {
   }
 
   func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-    guard activePeripheral?.identifier == peripheral.identifier else {
+    guard activePeripheral === peripheral, peripheral.state == .connected else {
       emitDebug(level: "trace", name: "stale_connect_ignored", data: [
         "id": peripheral.identifier.uuidString,
       ])
       return
     }
     emitDebug(level: "trace", name: "connected", data: ["id": peripheral.identifier.uuidString])
+    activeDidConnect = true
     peripheral.discoverServices([discoveryServiceUUID])
   }
 
   func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
-    guard activePeripheral?.identifier == peripheral.identifier else {
+    cancelledConnections.remove(peripheral)
+    guard activePeripheral === peripheral, peripheral.state == .disconnected else {
       emitDebug(level: "trace", name: "stale_connect_failed_ignored", data: [
         "id": peripheral.identifier.uuidString,
       ])
@@ -1135,7 +1152,11 @@ extension BarnardBleController: CBCentralManagerDelegate {
   }
 
   func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-    guard activePeripheral?.identifier == peripheral.identifier else {
+    // CoreBluetooth can reuse the same object while a cancelled connection is winding down.
+    let wasCancelled = cancelledConnections.contains(peripheral)
+    cancelledConnections.remove(peripheral)
+    guard activePeripheral === peripheral, activeDidConnect || !wasCancelled,
+          peripheral.state == .disconnected else {
       emitDebug(level: "trace", name: "stale_disconnect_ignored", data: [
         "id": peripheral.identifier.uuidString,
       ])
@@ -1226,9 +1247,13 @@ extension BarnardBleController: CBPeripheralDelegate {
             "max": maxB004ReadRetries,
             "error": error.localizedDescription,
           ])
+          let generation = discoveryGeneration
+          let watchdog = connectWatchdog
           DispatchQueue.main.asyncAfter(deadline: .now() + b004ReadRetryDelaySeconds) { [weak self, weak peripheral] in
             guard let self = self, let peripheral = peripheral else { return }
-            guard self.activePeripheral?.identifier == id else { return }
+            guard generation == self.discoveryGeneration, self.activePeripheral === peripheral,
+                  self.connectWatchdog === watchdog, peripheral.state == .connected,
+                  self.peripheralReadValues[id] != nil else { return }
             peripheral.readValue(for: characteristic)
           }
           return

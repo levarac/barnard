@@ -6,6 +6,25 @@ import BarnardCore
 #endif
 
 enum BarnardV2Policy {
+  static func nextConnection<Peer>(
+    in queue: inout [Peer], now: Date, cooldown: TimeInterval, lastAttempt: (Peer) -> Date?
+  ) -> (peer: Peer?, wait: TimeInterval?) {
+    var shortestWait: TimeInterval?
+    for _ in 0..<queue.count {
+      let peer = queue.removeFirst()
+      if let last = lastAttempt(peer) {
+        let remaining = cooldown - now.timeIntervalSince(last)
+        if remaining > 0 {
+          queue.append(peer)
+          shortestWait = min(shortestWait ?? remaining, remaining)
+          continue
+        }
+      }
+      return (peer, nil)
+    }
+    return (nil, shortestWait)
+  }
+
   enum ServiceRegistration {
     case idle
     case pending(AnyObject, rebuilding: Bool = false)

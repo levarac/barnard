@@ -140,8 +140,8 @@ public object BarnardEventInfoCodec {
     public fun matchesB004(info: BarnardEventInfo, b004EventCodeHash: ByteArray): Boolean =
         b004EventCodeHash.isNotEmpty() && info.eventCodeHash.contentEquals(b004EventCodeHash)
 
-    private fun canonicalDisplayNameBytes(displayName: String): ByteArray {
-        requireEventInfo(Normalizer.normalize(displayName, Normalizer.Form.NFC) == displayName, BarnardEventInfoError.INVALID_DISPLAY_NAME)
+    private fun canonicalDisplayNameBytes(input: String): ByteArray {
+        val displayName = Normalizer.normalize(input, Normalizer.Form.NFC)
         val bytes = try {
             val encoded = StandardCharsets.UTF_8.newEncoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
@@ -166,7 +166,7 @@ public object BarnardEventInfoCodec {
         } catch (_: Exception) {
             throw BarnardEventInfoException(BarnardEventInfoError.INVALID_DISPLAY_NAME)
         }
-        canonicalDisplayNameBytes(displayName)
+        requireEventInfo(canonicalDisplayNameBytes(displayName).contentEquals(bytes), BarnardEventInfoError.INVALID_DISPLAY_NAME)
         return displayName
     }
 

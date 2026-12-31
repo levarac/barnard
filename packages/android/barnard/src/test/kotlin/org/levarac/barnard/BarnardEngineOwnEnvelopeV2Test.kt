@@ -215,12 +215,20 @@ class BarnardEngineOwnEnvelopeV2Test {
         val engine = newEngine()
         engine.configureOwnEventInfoEnvelopeV2(container)
 
+        // Enter the active stop path without requiring a Bluetooth radio.
+        engine.javaClass.getDeclaredField("isAdvertising").apply {
+            isAccessible = true
+            setBoolean(engine, true)
+        }
+        assertTrue(engine.getState().isAdvertising)
+
         // Deliberate asymmetry with the relay lease, which stopAdvertise tears
         // down: the lease is engine-elected state that spec 134 requires be
         // rechecked on resume, while this container is host state the engine
         // was handed. Only the host clears it.
         engine.stopAdvertise()
         shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(engine.getState().isAdvertising)
 
         assertArrayEquals(container, engine.ownEventInfoEnvelopeV2)
         assertArrayEquals(container, engine.eventInfoValueForRead())
@@ -307,6 +315,9 @@ class BarnardEngineOwnEnvelopeV2Test {
         own[5] = (own[5].toInt() xor 0x01).toByte()
         engine.configureOwnEventInfoEnvelopeV2(own)
 
+        // A read advances the relay and would hide a missing teardown at configuration time.
+        assertFalse(engine.isRelayServing)
+        assertNull(engine.relayContainerForServing())
         assertArrayEquals(own, engine.eventInfoValueForRead())
         shadowOf(Looper.getMainLooper()).idle()
         // A supplied container is an own value for the #187 election gate too,
@@ -325,8 +336,12 @@ class BarnardEngineOwnEnvelopeV2Test {
     fun aSuppliedContainerKeepsTheRelayFromElectingAtAll() {
         val engine = newEngine()
         val clock = Clock()
+        var observations = 0
         engine.configureParticipantRelay(
-            verifier = RegistryVerifier(),
+            verifier = BarnardRelayVerifier { envelope, enin ->
+                observations++
+                RegistryVerifier().verify(envelope, enin)
+            },
             joinedEventProvider = BarnardRelayJoinedEventProvider { null },
             randomnessSeedMaterial = byteArrayOf(7, 8, 9),
             clock = clock,
@@ -334,12 +349,14 @@ class BarnardEngineOwnEnvelopeV2Test {
         )
         engine.configureOwnEventInfoEnvelopeV2(vectorContainer())
 
-        engine.processEventInfoValue(
+        fun receive() = engine.processEventInfoValue(
             address = "AA:BB:CC:DD:EE:FF",
             value = vectorContainer(),
             b004EventCodeHash = ByteArray(0),
             currentEnin = vectorEnin,
         )
+        receive()
+        assertEquals(0, observations)
         engine.advanceParticipantRelay()
         clock.now += 15_001
         engine.advanceParticipantRelay()
@@ -347,6 +364,10 @@ class BarnardEngineOwnEnvelopeV2Test {
 
         assertFalse("an own value must not observe or elect", engine.isRelayServing)
         assertNull(engine.relayContainerForServing())
+
+        engine.configureOwnEventInfoEnvelopeV2(null)
+        receive()
+        assertEquals(1, observations)
     }
 
     // --- 5. A peer running the #186 receive path verifies what we serve ---

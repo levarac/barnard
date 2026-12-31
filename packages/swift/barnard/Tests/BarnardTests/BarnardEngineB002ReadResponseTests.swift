@@ -147,6 +147,22 @@ final class BarnardEngineGattTests: XCTestCase {
     engine.stopScan()
   }
 
+  func testTimingChangeRetiresPendingReadAndBoundaryRetry() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.startScanInternal(state: .poweredOn) {}
+    let peer = UUID()
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: Date()))
+    var retries = 0
+    let retry = engine.boundaryRetry { retries += 1 }
+    engine.configure(eninSeconds: 300)
+    XCTAssertNotNil(engine.peripheralReadValues[peer])
+    engine.configure(eninSeconds: 600)
+    XCTAssertNil(engine.peripheralReadValues[peer])
+    retry.work.perform()
+    XCTAssertEqual(retries, 0)
+    engine.stopScan()
+  }
+
   func testBoundaryRetryDoesNotSurviveDiscoveryResetWhileScanning() {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     engine.startScanInternal(state: .poweredOn) {}
@@ -174,6 +190,34 @@ final class BarnardEngineGattTests: XCTestCase {
     retry.work.perform()
     XCTAssertEqual(retries, 0)
     engine.stopScan()
+  }
+
+  func testDisconnectBacksOffOnlyWithPendingRead() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = UUID()
+    let now = Date()
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+    engine.endGattAttempt(peer, now: now)
+    XCTAssertNil(engine.peripheralReadValues[peer])
+    XCTAssertTrue(engine.isResolutionBackedOff(peer, now: now.addingTimeInterval(29)))
+    XCTAssertFalse(engine.isResolutionBackedOff(peer, now: Date().addingTimeInterval(31)))
+    engine.endGattAttempt(peer)
+    XCTAssertFalse(engine.isResolutionBackedOff(peer, now: Date()))
+  }
+
+  func testDisconnectDuringEventInfoReadBacksOffOnlyEventInfo() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = UUID()
+    let now = Date()
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+    let resolved = BarnardEngine.PeripheralGattValues(rpid: Data(repeating: 1, count: 17))
+    XCTAssertTrue(engine.resolveGattRpid(peer, values: resolved))
+    XCTAssertTrue(engine.beginEventInfoRead(peer, available: true))
+    engine.endGattAttempt(peer, now: now)
+    XCTAssertNil(engine.peripheralReadValues[peer])
+    XCTAssertFalse(engine.isResolutionBackedOff(peer, now: now))
+    XCTAssertFalse(engine.eventInfoRetryBudget.retryDue(peer, now: now.timeIntervalSince1970 + 29))
+    XCTAssertTrue(engine.eventInfoRetryBudget.retryDue(peer, now: now.timeIntervalSince1970 + 30))
   }
 
   func testPreReadFailuresExhaustOnlyEventInfoAtConnectionStart() {

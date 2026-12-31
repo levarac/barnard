@@ -1,5 +1,7 @@
 package org.levarac.barnard
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.test.core.app.ApplicationProvider
@@ -15,6 +17,27 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
+
+@Implements(Activity::class)
+internal class PermissionActivityShadow {
+    var acceptedCode: Int? = null
+    private var first = true
+
+    @Implementation
+    fun shouldShowRequestPermissionRationale(permission: String): Boolean = false
+
+    @Implementation
+    fun requestPermissions(permissions: Array<String>, requestCode: Int) {
+        if (first) {
+            first = false
+            throw IllegalStateException("Request refused")
+        }
+        acceptedCode = requestCode
+    }
+}
 
 @RunWith(RobolectricTestRunner::class)
 internal class BarnardPluginTest {
@@ -28,6 +51,51 @@ internal class BarnardPluginTest {
             .edit()
             .clear()
             .commit()
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun grantWithoutForwardedResultCompletesBothRequests() {
+        val permission = Manifest.permission.ACCESS_FINE_LOCATION
+        val app = Shadows.shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>())
+        app.denyPermissions(permission)
+        val controller = BarnardController(context, RecordingBinaryMessenger())
+        controller.setActivity(org.robolectric.Robolectric.buildActivity(Activity::class.java).create().get())
+        val request = MethodCall("requestPermissions", null)
+        val first = RecordingResult()
+        val second = RecordingResult()
+        controller.onMethodCall(request, first)
+        assertTrue(first.value == null)
+        app.grantPermissions(permission)
+        controller.onMethodCall(request, second)
+        for (result in listOf(first, second)) {
+            assertEquals(emptyList<String>(), (result.value as Map<*, *>)["missingPermissions"])
+        }
+        assertTrue(!controller.onRequestPermissionsResult(0xB4D, arrayOf(permission), intArrayOf(0)))
+    }
+
+    @Test
+    @Config(sdk = [28], shadows = [PermissionActivityShadow::class])
+    fun rejectedPermissionRequestCanBeRetried() {
+        val permission = Manifest.permission.ACCESS_FINE_LOCATION
+        Shadows.shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>())
+            .denyPermissions(permission)
+        val activity = Activity()
+        val controller = BarnardController(context, RecordingBinaryMessenger())
+        controller.setActivity(activity)
+        val request = MethodCall("requestPermissions", null)
+        val failed = RecordingResult(expectedError = "E_REQUEST_PERMISSIONS")
+        controller.onMethodCall(request, failed)
+        assertEquals("E_REQUEST_PERMISSIONS", failed.value)
+        assertEquals(listOf(permission), controller.getPermissionStatus()["requestablePermissions"])
+
+        val retry = RecordingResult()
+        controller.onMethodCall(request, retry)
+        val code = requireNotNull(Shadow.extract<PermissionActivityShadow>(activity).acceptedCode)
+        assertTrue(controller.onRequestPermissionsResult(
+            code, arrayOf(permission), intArrayOf(PackageManager.PERMISSION_DENIED)
+        ))
+        assertEquals(listOf(permission), (retry.value as Map<*, *>)["blockedPermissions"])
     }
 
     @Test
@@ -149,7 +217,7 @@ internal class BarnardPluginTest {
         }
     }
 
-    private class RecordingResult : MethodChannel.Result {
+    internal class RecordingResult(private val expectedError: String? = null) : MethodChannel.Result {
         var value: Any? = null
 
         override fun success(result: Any?) {
@@ -157,7 +225,9 @@ internal class BarnardPluginTest {
         }
 
         override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
-            throw AssertionError("Unexpected error: $errorCode $errorMessage")
+            if (expectedError == null) throw AssertionError("Unexpected error: $errorCode $errorMessage")
+            assertEquals(expectedError, errorCode)
+            value = errorCode
         }
 
         override fun notImplemented() {

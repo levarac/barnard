@@ -134,6 +134,29 @@ internal class BarnardGattExchangeTest {
     }
 
     @Test
+    fun timingChangeRetiresActiveAndQueuedReads() {
+        val enqueue = controller.javaClass.getDeclaredMethod(
+            "enqueueConnect", BluetoothDevice::class.java, Boolean::class.javaPrimitiveType
+        ).apply { isAccessible = true }
+        enqueue.invoke(controller, device, false)
+        val active = field("activeGatt").get(controller) as BluetoothGatt
+        enqueue.invoke(controller, BluetoothAdapter.getDefaultAdapter().getRemoteDevice("02:00:00:00:00:02"), false)
+        val queue = field("connectQueue").get(controller) as Collection<*>
+        controller.configure(eninSeconds = 300)
+        assertSame(active, field("activeGatt").get(controller))
+        assertEquals(1, queue.size)
+
+        controller.configure(eninSeconds = 600)
+        assertTrue(Shadow.extract<ShadowBluetoothGatt>(active).isClosed)
+        assertNull(field("activeGatt").get(controller))
+        assertNull(field("connectWatchdog").get(controller))
+        assertTrue(queue.isEmpty())
+        assertTrue((field("peripheralReadValues").get(controller) as Map<*, *>).isEmpty())
+        callback.onServicesDiscovered(active, BluetoothGatt.GATT_SUCCESS)
+        assertTrue((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>).isEmpty())
+    }
+
+    @Test
     @Suppress("UNCHECKED_CAST")
     fun connectionFailureChargesEventInfoButExhaustionStillAllowsResolution() {
         val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
@@ -277,6 +300,103 @@ internal class BarnardGattExchangeTest {
         callback.onCharacteristicRead(gatt, characteristic, BluetoothGatt.GATT_SUCCESS)
         assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
         assertTrue(shadow.isClosed)
+    }
+
+    @Test
+    fun successfulDisconnectWithPendingReadUsesRecoverableBackoff() {
+        controller.javaClass.getDeclaredMethod("enqueueConnect", android.bluetooth.BluetoothDevice::class.java, Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(controller, device, false)
+        val active = field("activeGatt").get(controller) as BluetoothGatt
+        val before = System.currentTimeMillis()
+        callback.onConnectionStateChange(active, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        assertNull(field("activeGatt").get(controller))
+        val until = field("resolutionBackoffUntilMs").get(controller) as Map<*, *>
+        assertTrue((until[device.address] as? Long ?: 0L) in (before + 30_000)..(System.currentTimeMillis() + 30_000))
+    }
+
+    @Test
+    fun disconnectDuringEventInfoReadBacksOffOnlyEventInfo() {
+        for (status in listOf(BluetoothGatt.GATT_SUCCESS, BluetoothGatt.GATT_FAILURE)) {
+            val peer = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(
+                if (status == BluetoothGatt.GATT_SUCCESS) "02:00:00:00:00:02" else "02:00:00:00:00:03"
+            )
+            controller.javaClass.getDeclaredMethod(
+                "enqueueConnect", BluetoothDevice::class.java, Boolean::class.javaPrimitiveType
+            ).apply { isAccessible = true }.invoke(controller, peer, false)
+            val active = field("activeGatt").get(controller) as BluetoothGatt
+            val pending = (field("peripheralReadValues").get(controller) as Map<*, *>)[peer.address]!!
+            pending.javaClass.getDeclaredField("waitingForEventInfo").apply { isAccessible = true }.setBoolean(pending, true)
+            callback.onConnectionStateChange(active, status, BluetoothProfile.STATE_DISCONNECTED)
+            assertNull(field("activeGatt").get(controller))
+            assertTrue((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>).isEmpty())
+            val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
+            assertTrue(budget.retryDue(peer.address, System.currentTimeMillis() + 31_000))
+        }
+    }
+
+    @Test
+    fun disconnectWithoutPendingReadDoesNotBackOff() {
+        field("activeGatt").set(controller, gatt)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        assertTrue((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>).isEmpty())
+    }
+
+    @Test
+    fun resetCanRetireQueuedPeerBeforeConcurrentPumpClaimsIt() {
+        val queued = BluetoothAdapter.getDefaultAdapter().getRemoteDevice("02:00:00:00:00:02")
+        field("activeGatt").set(controller, gatt)
+        controller.javaClass.getDeclaredMethod(
+            "enqueueConnect", android.bluetooth.BluetoothDevice::class.java, Boolean::class.javaPrimitiveType
+        ).apply { isAccessible = true }.invoke(controller, queued, false)
+        field("activeGatt").set(controller, null)
+        val pump = controller.javaClass.getDeclaredMethod("pumpConnectQueue").apply { isAccessible = true }
+        val reset = controller.javaClass.getDeclaredMethod("resetPeerDiscoveryState", String::class.java)
+            .apply { isAccessible = true }
+        val queue = field("connectQueue").get(controller) as Collection<*>
+        assertTrue(queue.size == 1)
+        whileBlockedBy(callback, { pump.invoke(controller) }) {
+            assertTrue(queue.size == 1)
+            reset.invoke(controller, "scan_stop")
+        }
+        assertTrue(queue.isEmpty())
+        assertNull(field("activeGatt").get(controller))
+    }
+
+    @Test
+    fun coolingPeerDoesNotDelayReadyPeer() {
+        checkConnectionOrder(secondWaitMs = 0)
+    }
+
+    @Test
+    fun allCoolingPeersResumeAtFirstExpiry() {
+        checkConnectionOrder(secondWaitMs = 2_000)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun checkConnectionOrder(secondWaitMs: Long) {
+        val adapter = BluetoothAdapter.getDefaultAdapter()
+        val first = adapter.getRemoteDevice("02:00:00:00:00:02")
+        val second = adapter.getRemoteDevice("02:00:00:00:00:03")
+        val enqueue = controller.javaClass.getDeclaredMethod(
+            "enqueueConnect", android.bluetooth.BluetoothDevice::class.java, Boolean::class.javaPrimitiveType
+        ).apply { isAccessible = true }
+        field("activeGatt").set(controller, gatt)
+        enqueue.invoke(controller, first, false)
+        enqueue.invoke(controller, second, false)
+        val attempts = field("lastConnectAttemptAtMs").get(controller) as MutableMap<String, Long>
+        val now = System.currentTimeMillis()
+        attempts[first.address] = now
+        if (secondWaitMs > 0) attempts[second.address] = now - 10_000 + secondWaitMs
+        field("activeGatt").set(controller, null)
+        controller.javaClass.getDeclaredMethod("pumpConnectQueue").apply { isAccessible = true }.invoke(controller)
+        if (secondWaitMs > 0) {
+            assertNull(field("activeGatt").get(controller))
+            attempts.remove(second.address)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(secondWaitMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }
+        assertTrue((field("activeGatt").get(controller) as? BluetoothGatt)?.device == second)
+        assertTrue((field("connectQueue").get(controller) as Collection<*>).size == 1)
     }
 
     @Test
