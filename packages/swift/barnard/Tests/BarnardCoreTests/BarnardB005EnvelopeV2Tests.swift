@@ -102,17 +102,19 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
   private struct VectorDelegateRecoverer: BarnardB005PublicKeyRecovering {
     let outerR: [UInt8]
     let delegate: [UInt8]
-    private let native = BarnardB005NativeRecoverer()
+    private let certificate: any BarnardB005PublicKeyRecovering
 
-    init(_ vectors: [String: String], hex: (String) -> [UInt8]) {
+    init(_ vectors: [String: String], hex: (String) -> [UInt8],
+         certificate: any BarnardB005PublicKeyRecovering = BarnardB005NativeRecoverer()) {
+      self.certificate = certificate
       outerR = Array(hex(vectors["v2_container"]!).suffix(65).prefix(32))
       delegate = hex(vectors["v2_delegate_public_key"]!)
     }
 
-    func isValidCompressedKey(_ key: [UInt8]) -> Bool { native.isValidCompressedKey(key) }
+    func isValidCompressedKey(_ key: [UInt8]) -> Bool { certificate.isValidCompressedKey(key) }
     func recover(recoveryId: Int, r: [UInt8], s: [UInt8], digest: [UInt8]) -> [UInt8]? {
       if r == outerR { return delegate }
-      return native.recover(recoveryId: recoveryId, r: r, s: s, digest: digest)
+      return certificate.recover(recoveryId: recoveryId, r: r, s: s, digest: digest)
     }
   }
 
@@ -835,7 +837,9 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
       0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x40,
     ]
     let r = [UInt8](repeating: 0, count: 31) + [1]
-    let acceptingKey = [UInt8](repeating: 7, count: 33)
+    let acceptingKey = [UInt8](repeating: 1, count: 33) // first synthetic authority
+    let low = buildSyntheticContainer(keyCount: 1, signature: r + r + [0])
+    XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: low, currentEnin: 1000, nameValidator: nameValidator, recoverer: AlwaysAcceptingRecoverer(key: acceptingKey)))
     let signature = r + highS + [0]
     let container = buildSyntheticContainer(keyCount: 1, signature: signature)
     XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 1000, nameValidator: nameValidator, recoverer: AlwaysAcceptingRecoverer(key: acceptingKey)))
@@ -861,9 +865,14 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
     let sigStart = certEnd - 64
     let r = [UInt8](repeating: 0, count: 31) + [1]
     envelope.replaceSubrange(sigStart..<(sigStart + 32), with: r)
+    let authority = AlwaysAcceptingRecoverer(key: hex(v["authority_public_key"]!))
+    let recoverer = VectorDelegateRecoverer(v, hex: hex, certificate: authority)
+    envelope.replaceSubrange((sigStart + 32)..<certEnd, with: r)
+    let low = try XCTUnwrap(BarnardB005EnvelopeV2.encodeContainer(relayHopCount: 1, signedEnvelope: envelope))
+    XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: low, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
     envelope.replaceSubrange((sigStart + 32)..<certEnd, with: highS)
     let container = BarnardB005EnvelopeV2.encodeContainer(relayHopCount: 1, signedEnvelope: envelope)!
-    XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: AlwaysAcceptingRecoverer(key: [UInt8](repeating: 7, count: 33))))
+    XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
   }
 
   // MARK: - Delegation certificate ENIN upper bound (parallax parity: 2^53-1, not 2^53)
