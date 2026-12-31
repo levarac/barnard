@@ -419,18 +419,20 @@ internal class BarnardController(
         get() = eventCode != null
 
     private fun configure(args: Map<*, *>) {
-        eninMode = when (args["eninMode"] as? String) {
-            "beaconSlot" -> BarnardCrypto.EninMode.BEACON_SLOT
-            else -> BarnardCrypto.EninMode.FIXED_LENGTH
-        }
-        eninSeconds = ((args["eninSeconds"] as? Number)?.toLong() ?: 300L).coerceIn(12L, 3600L)
+        synchronized(this) {
+            eninMode = when (args["eninMode"] as? String) {
+                "beaconSlot" -> BarnardCrypto.EninMode.BEACON_SLOT
+                else -> BarnardCrypto.EninMode.FIXED_LENGTH
+            }
+            eninSeconds = ((args["eninSeconds"] as? Number)?.toLong() ?: 300L).coerceIn(12L, 3600L)
 
-        val chain = args["beaconChain"] as? Map<*, *>
-        beaconChain = BarnardCrypto.BeaconChainConfig(
-            chainId = chain?.get("chainId") as? String ?: "mainnet",
-            genesisUnixSeconds = (chain?.get("genesisUnixSeconds") as? Number)?.toLong() ?: 1606824023L,
-            slotSeconds = (chain?.get("slotSeconds") as? Number)?.toLong() ?: 12L,
-        )
+            val chain = args["beaconChain"] as? Map<*, *>
+            beaconChain = BarnardCrypto.BeaconChainConfig(
+                chainId = chain?.get("chainId") as? String ?: "mainnet",
+                genesisUnixSeconds = (chain?.get("genesisUnixSeconds") as? Number)?.toLong() ?: 1606824023L,
+                slotSeconds = (chain?.get("slotSeconds") as? Number)?.toLong() ?: 12L,
+            )
+        }
 
         (args["eventCode"] as? String)?.let { code ->
             if (code.isNotEmpty() && code != eventCode) joinEvent(code)
@@ -736,13 +738,16 @@ internal class BarnardController(
      * and RPI from the same timestamp.
      */
     @Synchronized
-    private fun computePayload(nowMs: Long): ByteArray {
+    private fun computePayload(nowMs: Long): ByteArray = reporterSnapshot(nowMs).payload
+
+    @Synchronized
+    private fun reporterSnapshot(nowMs: Long): CachedReporterPayload {
         val enin = currentEnin(nowMs)
         val tek = currentTek
         val tekHash = tek.contentHashCode()
         val cached = cachedReporterPayload
         if (cached != null && cached.enin == enin && cached.tekHash == tekHash) {
-            return cached.payload
+            return cached
         }
 
         val rpik = BarnardCrypto.deriveRpik(tek)
@@ -751,8 +756,7 @@ internal class BarnardController(
         val payload = ByteArray(17)
         payload[0] = (formatVersion and 0xFF).toByte()
         System.arraycopy(rpi, 0, payload, 1, 16)
-        cachedReporterPayload = CachedReporterPayload(enin, tekHash, payload)
-        return payload
+        return CachedReporterPayload(enin, tekHash, payload).also { cachedReporterPayload = it }
     }
 
     // MARK: - Event Emission
@@ -809,8 +813,8 @@ internal class BarnardController(
         val version = payloadBytes[0].toInt() and 0xFF
 
         // Atomic reporter snapshot at the observation timestamp.
-        val reporterPayload = computePayload(timestampMs)
-        val enin = currentEnin(timestampMs).toLong()
+        val reporter = reporterSnapshot(timestampMs)
+        val enin = reporter.enin.toLong()
 
         val payload = mutableMapOf<String, Any?>(
             "type" to "detection",
@@ -818,7 +822,7 @@ internal class BarnardController(
             "transport" to "ble",
             "formatVersion" to version,
             "rpid" to payloadBytes.toHex(),
-            "reporterRpid" to reporterPayload.toHex(),
+            "reporterRpid" to reporter.payload.toHex(),
             "detectedDisplayId" to detectedDisplayIdHex,
             "enin" to enin,
             "rssi" to rssi,
@@ -838,14 +842,14 @@ internal class BarnardController(
         val peer = knownPeers[address] ?: return
 
         // Atomic reporter snapshot (same contract as DetectionEvent).
-        val reporterPayload = computePayload(timestampMs)
-        val enin = currentEnin(timestampMs).toLong()
+        val reporter = reporterSnapshot(timestampMs)
+        val enin = reporter.enin.toLong()
 
         val payload = mutableMapOf<String, Any?>(
             "type" to "rssi_update",
             "timestamp" to BarnardIso8601.fromMs(timestampMs),
             "rpid" to peer.rpid.toHex(),
-            "reporterRpid" to reporterPayload.toHex(),
+            "reporterRpid" to reporter.payload.toHex(),
             "enin" to enin,
             "rssi" to rssi,
         )

@@ -369,9 +369,11 @@ public class BarnardEngine(private val appContext: Context) {
         beaconChain: BarnardBeaconChain = BarnardBeaconChain.ethereumMainnet,
         eventCode: String? = null,
     ) {
-        this.eninMode = eninMode.toInternal()
-        this.eninSeconds = eninSeconds.coerceIn(12L, 3600L)
-        this.beaconChain = beaconChain.toInternal()
+        synchronized(this) {
+            this.eninMode = eninMode.toInternal()
+            this.eninSeconds = eninSeconds.coerceIn(12L, 3600L)
+            this.beaconChain = beaconChain.toInternal()
+        }
 
         if (!eventCode.isNullOrEmpty() && eventCode != this.eventCode) {
             joinEvent(eventCode)
@@ -1167,12 +1169,15 @@ public class BarnardEngine(private val appContext: Context) {
      * A cache hit returns the same array instance; callers must not mutate it.
      */
     @Synchronized
-    private fun computePayload(nowMs: Long): ByteArray {
+    private fun computePayload(nowMs: Long): ByteArray = reporterSnapshot(nowMs).payload
+
+    @Synchronized
+    private fun reporterSnapshot(nowMs: Long): CachedReporterPayload {
         val enin = currentEnin(nowMs)
         val tek = currentTek
         val cached = cachedReporterPayload
         if (cached != null && cached.enin == enin && cached.tek.contentEquals(tek)) {
-            return cached.payload
+            return cached
         }
 
         val rpik = BarnardCrypto.deriveRpik(tek)
@@ -1181,8 +1186,7 @@ public class BarnardEngine(private val appContext: Context) {
         val payload = ByteArray(17)
         payload[0] = (formatVersion and 0xFF).toByte()
         System.arraycopy(rpi, 0, payload, 1, 16)
-        cachedReporterPayload = CachedReporterPayload(enin, tek.copyOf(), payload)
-        return payload
+        return CachedReporterPayload(enin, tek.copyOf(), payload).also { cachedReporterPayload = it }
     }
 
     // MARK: - Event Emission
@@ -1330,8 +1334,8 @@ public class BarnardEngine(private val appContext: Context) {
         val version = payloadBytes[0].toInt() and 0xFF
 
         // Atomic reporter snapshot at the observation timestamp.
-        val reporterPayload = computePayload(timestampMs)
-        val enin = currentEnin(timestampMs).toLong()
+        val reporter = reporterSnapshot(timestampMs)
+        val enin = reporter.enin.toLong()
 
         val resolvedDebugLocalName = if (isDebugBuild()) debugLocalName else null
 
@@ -1340,7 +1344,7 @@ public class BarnardEngine(private val appContext: Context) {
             rssi = rssi,
             formatVersion = version,
             rpid = payloadBytes.toHex(),
-            reporterRpid = reporterPayload.toHex(),
+            reporterRpid = reporter.payload.toHex(),
             detectedDisplayId = detectedDisplayIdHex,
             enin = enin,
             debugLocalName = resolvedDebugLocalName,
@@ -1353,14 +1357,14 @@ public class BarnardEngine(private val appContext: Context) {
         val peer = knownPeers[address] ?: return
 
         // Atomic reporter snapshot (same contract as DetectionEvent).
-        val reporterPayload = computePayload(timestampMs)
-        val enin = currentEnin(timestampMs).toLong()
+        val reporter = reporterSnapshot(timestampMs)
+        val enin = reporter.enin.toLong()
 
         val update = BarnardRssiUpdateEvent(
             timestampMs = timestampMs,
             rssi = rssi,
             rpid = peer.rpid.toHex(),
-            reporterRpid = reporterPayload.toHex(),
+            reporterRpid = reporter.payload.toHex(),
             enin = enin,
             detectedDisplayId = peer.detectedDisplayId,
             debugLocalName = if (isDebugBuild()) peer.debugLocalName else null,

@@ -254,9 +254,11 @@ internal class BarnardController(
         beaconChain: BarnardCrypto.BeaconChainConfig,
         eventCode: String?
     ) {
-        this.eninMode = eninMode
-        this.eninSeconds = eninSeconds.coerceIn(12L, 3600L)
-        this.beaconChain = beaconChain
+        synchronized(this) {
+            this.eninMode = eninMode
+            this.eninSeconds = eninSeconds.coerceIn(12L, 3600L)
+            this.beaconChain = beaconChain
+        }
 
         if (!eventCode.isNullOrEmpty() && eventCode != this.eventCode) {
             joinEvent(eventCode)
@@ -601,13 +603,16 @@ internal class BarnardController(
     // MARK: - RPID Payload Generation
 
     @Synchronized
-    private fun computePayload(nowMs: Long): ByteArray {
+    private fun computePayload(nowMs: Long): ByteArray = reporterSnapshot(nowMs).payload
+
+    @Synchronized
+    private fun reporterSnapshot(nowMs: Long): CachedReporterPayload {
         val enin = currentEnin(nowMs)
         val tek = currentTek
         val tekHash = tek.contentHashCode()
         val cached = cachedReporterPayload
         if (cached != null && cached.enin == enin && cached.tekHash == tekHash) {
-            return cached.payload
+            return cached
         }
 
         val rpik = BarnardCrypto.deriveRpik(tek)
@@ -616,8 +621,7 @@ internal class BarnardController(
         val payload = ByteArray(17)
         payload[0] = (formatVersion and 0xFF).toByte()
         System.arraycopy(rpi, 0, payload, 1, 16)
-        cachedReporterPayload = CachedReporterPayload(enin, tekHash, payload)
-        return payload
+        return CachedReporterPayload(enin, tekHash, payload).also { cachedReporterPayload = it }
     }
 
     // MARK: - Event Emission (v2 payload via WritableMap)
@@ -668,11 +672,11 @@ internal class BarnardController(
     ) {
         val version = payloadBytes[0].toInt() and 0xFF
 
-        val reporterPayload = computePayload(timestampMs)
+        val reporter = reporterSnapshot(timestampMs)
         // ENIN fits comfortably in Int32 for the next ~40 000 years, so
         // prefer `putInt` to match the schema's `type: integer` contract
         // and the wire shape of the Flutter-native bridge.
-        val enin = currentEnin(timestampMs).toInt()
+        val enin = reporter.enin.toInt()
 
         val payload = Arguments.createMap().apply {
             putString("type", "detection")
@@ -680,7 +684,7 @@ internal class BarnardController(
             putString("transport", "ble")
             putInt("formatVersion", version)
             putString("rpid", payloadBytes.toHex())
-            putString("reporterRpid", reporterPayload.toHex())
+            putString("reporterRpid", reporter.payload.toHex())
             if (detectedDisplayIdHex != null) putString("detectedDisplayId", detectedDisplayIdHex) else putNull("detectedDisplayId")
             putInt("enin", enin)
             putInt("rssi", rssi)
@@ -695,8 +699,8 @@ internal class BarnardController(
         if (!isUsableRssi(rssi)) return
         val peer = knownPeers[address] ?: return
         // Atomic reporter snapshot (same contract as DetectionEvent).
-        val reporterPayload = computePayload(timestampMs)
-        val enin = currentEnin(timestampMs).toInt()
+        val reporter = reporterSnapshot(timestampMs)
+        val enin = reporter.enin.toInt()
         // Parity with RN iOS + Flutter iOS + Flutter Android: omit
         // detectedDisplayId when it is null, rather than emitting an
         // explicit null field. TS type accepts either, but wire parity
@@ -705,7 +709,7 @@ internal class BarnardController(
             putString("type", "rssi_update")
             putString("timestamp", BarnardIso8601.fromMs(timestampMs))
             putString("rpid", peer.rpid.toHex())
-            putString("reporterRpid", reporterPayload.toHex())
+            putString("reporterRpid", reporter.payload.toHex())
             putInt("enin", enin)
             putInt("rssi", rssi)
             if (peer.detectedDisplayId != null) {
