@@ -171,3 +171,13 @@ it('rejects malformed signing bytes before calling native', async () => {
   }
   expect(nativeModule.sign).not.toHaveBeenCalled();
 });
+
+it('validates proof hash and challenge before calling native', async () => {
+  const { BarnardIdentity, nativeModule } = setup();
+  const identity = new BarnardIdentity();
+  const hash = '00'.repeat(32);
+  await expect(identity.proveRpidOwnership('event', 1, 'aa')).rejects.toThrow();
+  await expect(identity.proveRpidOwnership('event', 1, hash, 'xx')).rejects.toThrow();
+  await expect(identity.proveRpidOwnership('event', 1, hash, '00'.repeat(65536))).rejects.toThrow();
+  expect(nativeModule.proveRpidOwnership).not.toHaveBeenCalled();
+});

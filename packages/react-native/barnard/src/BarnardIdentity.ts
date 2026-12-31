@@ -60,7 +60,7 @@ export class BarnardIdentity {
    * TEK/RPIK or any other ENIN's RPI (barnard#63).
    *
    * `eventIdHashHex` must be 64 hex chars (32 bytes); `challengeHex`, if
-   * given, is arbitrary hex.
+   * given, is at most 65535 hex-encoded bytes.
    */
   async proveRpidOwnership(
     eventCode: string,
@@ -68,6 +68,12 @@ export class BarnardIdentity {
     eventIdHashHex: string,
     challengeHex?: string
   ): Promise<RpidOwnershipProof> {
+    requireHex(eventIdHashHex, 'eventIdHashHex');
+    if (eventIdHashHex.length !== 64) throw new RangeError('Expected a 32-byte event ID hash');
+    if (challengeHex != null) {
+      requireHex(challengeHex, 'challengeHex');
+      if (challengeHex.length > 2 * 0xffff) throw new RangeError('Challenge exceeds 65535 bytes');
+    }
     const native = await BarnardIdentityModule.proveRpidOwnership(
       eventCode,
       enin,

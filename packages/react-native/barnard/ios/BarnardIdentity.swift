@@ -51,8 +51,10 @@ class BarnardIdentity: NSObject {
     resolve: RCTPromiseResolveBlock,
     reject: RCTPromiseRejectBlock
   ) {
-    guard isHex(eventIdHashHex), challengeHex.map(isHex) ?? true else {
-      reject("E_PROVE_RPID_OWNERSHIP", "Invalid hexadecimal proof input", nil)
+    guard eventIdHashHex.utf8.count == 64, isHex(eventIdHashHex),
+          (challengeHex?.utf8.count ?? 0) <= 2 * 0xffff,
+          challengeHex.map(isHex) ?? true else {
+      reject("E_PROVE_RPID_OWNERSHIP", "Invalid event ID hash or challenge", nil)
       return
     }
     let proof = BarnardSigning.proveRpidOwnership(
