@@ -40,6 +40,19 @@ class BarnardWalletBindingVerificationTest {
         assertEquals(WalletBindingVerification.SMART_WALLET_UNSUPPORTED, BarnardSigning.verifyWalletBinding(text, ERC6492_MAGIC, walletAddress, ownerPublic, ack))
     }
 
+    @Test fun erc6492SuffixTakesPriorityAtExactly65Bytes() {
+        val signature = ByteArray(33) { 0xaa.toByte() } + ERC6492_MAGIC
+        val ack = BarnardSigning.signWalletAcknowledgement(owner, walletAddress, signature)!!
+        assertEquals(
+            WalletSignatureClassification.SMART_WALLET_UNSUPPORTED,
+            BarnardSigning.classifyWalletSignature(signature),
+        )
+        assertEquals(
+            WalletBindingVerification.SMART_WALLET_UNSUPPORTED,
+            BarnardSigning.verifyWalletBinding(text, signature, walletAddress, ownerPublic, ack),
+        )
+    }
+
     @Test fun walletAndAcknowledgementRejectZeroAndHighS() {
         val walletSig = BarnardSigning.signRecoverable(wallet, eip191(text))
         val walletBytes = walletSig.r + walletSig.s + byteArrayOf(walletSig.v.toByte())

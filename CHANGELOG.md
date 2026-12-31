@@ -10,6 +10,18 @@ PRs, resolved issues, and `specs/` changes by
 `.github/workflows/release-notes.yml`; the entries here are the input the release
 driver draws the drafted summary from (see `RELEASING.md`).
 
+## Unreleased
+
+### Fixed
+
+- **Android wallet binding verification now agrees with Swift and
+  specification 092.** An acknowledgement carries the recovery ID 0 or 1.
+  Android also accepted 27 and 28 there. If you rewrote a stored
+  acknowledgement to the Ethereum form, pass the original value. The wallet
+  signature still accepts 0, 1, 27 and 28. A 65-byte signature that ends with
+  the ERC-6492 suffix is now reported as an unsupported smart wallet and no
+  longer as an EOA signature.
+
 ## 0.10.0 — 2026-12-12
 
 *Correction added on 2026-12-12 after the v0.10.0 tag was cut. The tagged
