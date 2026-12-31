@@ -382,8 +382,12 @@ The discovery and existing peer-resolution paths are independent:
    of other services’ results or whether it has an event code.
    The Central MUST keep the resolution backoff deadline furthest in the
    future across services. If a later service returns a supported RPID
-   across an ENIN boundary, the Central MUST allow the scheduled 250 ms
-   boundary retry despite that backoff, subject to the existing retry limit.
+   across an ENIN boundary, the Central MUST allow the first scheduled
+   250 ms boundary retry to bypass that peer’s backoff exactly once. Further
+   crossings MUST NOT bypass the same backoff, even if its deadline is
+   extended. The allowance renews for a new backoff after expiry, successful
+   resolution, or a Scan stop or reset. Ordinary boundary retry limits
+   remain unchanged.
    The deadline still applies to ordinary connections and MUST NOT be
    shortened if the retry fails. Refused services alone MUST NOT bypass
    backoff. A valid RPID read within one ENIN clears the deadline. Later
