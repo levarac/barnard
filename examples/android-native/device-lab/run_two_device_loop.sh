@@ -50,7 +50,7 @@ validate_bounded_integer() {
   case "$value" in
     ''|*[!0-9]*) fail "$name must be an integer in $minimum..$maximum" ;;
   esac
-  if [ "$value" -lt "$minimum" ] || [ "$value" -gt "$maximum" ]; then
+  if [ "${#value}" -gt "${#maximum}" ] || [ "$value" -lt "$minimum" ] || [ "$value" -gt "$maximum" ]; then
     fail "$name must be in $minimum..$maximum (got $value)"
   fi
 }
@@ -77,7 +77,9 @@ cleanup() {
   "$ADB" -s "$ADV_SERIAL" shell am force-stop "$APP_ID" >/dev/null 2>&1
   "$ADB" -s "$SCAN_SERIAL" shell am force-stop "$APP_ID" >/dev/null 2>&1
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 device_ready() {
   serial="$1"
@@ -179,6 +181,15 @@ set +e
   "$TEST_APP_ID/$RUNNER" > "$SCAN_INSTRUMENTATION_LOG" 2>&1
 scan_rc=$?
 set -e
+
+# Logcat is a separate stream and can lag behind am instrument.
+if [ "$scan_rc" -eq 0 ] && grep -q 'OK (1 test)' "$SCAN_INSTRUMENTATION_LOG"; then
+  for _ in 1 2 3 4 5; do
+    grep -q 'BARNARD_SCAN_FOUND=true' "$SCAN_LOGCAT" && break
+    kill -0 "$SCAN_LOGCAT_PID" 2>/dev/null || break
+    sleep 1
+  done
+fi
 
 echo "[android-native] --- scanner markers ---"
 grep -E 'BARNARD_SCAN_|BARNARD_PERM|BARNARD_EVT (detection|rssi_update|constraint|error)' "$SCAN_LOGCAT" | tail -n 40 || true

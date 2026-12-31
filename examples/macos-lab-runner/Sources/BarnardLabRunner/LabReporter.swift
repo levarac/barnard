@@ -13,19 +13,25 @@ import Foundation
 final class LabReporter {
   private let logHandle: FileHandle?
 
-  init(logPath: String?) {
+  init(logPath: String?) throws {
     setvbuf(stdout, nil, _IOLBF, 0)
 
     guard let logPath else {
       logHandle = nil
       return
     }
+    let url = URL(fileURLWithPath: logPath)
     let manager = FileManager.default
-    if !manager.fileExists(atPath: logPath) {
-      manager.createFile(atPath: logPath, contents: nil)
+    try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    if !manager.fileExists(atPath: url.path) {
+      try Data().write(to: url, options: .withoutOverwriting)
     }
-    logHandle = FileHandle(forWritingAtPath: logPath)
-    try? logHandle?.truncate(atOffset: 0)
+    let handle = try FileHandle(forWritingTo: url)
+    // Pipes and devices such as /dev/stdout cannot be truncated.
+    if try manager.attributesOfItem(atPath: url.resolvingSymlinksInPath().path)[.type] as? FileAttributeType == .typeRegular {
+      try handle.truncate(atOffset: 0)
+    }
+    logHandle = handle
   }
 
   /// Prints a JSON line for an engine event. The `--log` file receives the
@@ -35,7 +41,12 @@ final class LabReporter {
     let line = Self.encode(payload)
     print(line)
     if let logHandle, let data = (line + "\n").data(using: .utf8) {
-      logHandle.write(data)
+      do {
+        try logHandle.write(contentsOf: data)
+      } catch {
+        emitResult("ERROR", "log write failed")
+        exit(LabExit.harness.rawValue)
+      }
     }
   }
 
@@ -45,8 +56,13 @@ final class LabReporter {
 
   /// The last line of every run, on every exit path.
   func emitResult(_ verdict: String, _ detail: String) {
+    do {
+      try logHandle?.close()
+    } catch {
+      print("RESULT=ERROR log close failed")
+      exit(LabExit.harness.rawValue)
+    }
     print("RESULT=\(verdict) \(detail)")
-    try? logHandle?.close()
   }
 
   private static func encode(_ payload: [String: Any]) -> String {

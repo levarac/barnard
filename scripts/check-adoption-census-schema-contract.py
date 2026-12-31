@@ -63,10 +63,17 @@ def matches_type(value: Any, expected: str) -> bool:
     if expected == "string":
         return isinstance(value, str)
     if expected == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
+        return (isinstance(value, int) and not isinstance(value, bool)) or (
+            isinstance(value, float) and value.is_integer()
+        )
     if expected == "null":
         return value is None
     raise AssertionError(f"matches_type does not implement JSON Schema type {expected!r}")
+
+
+def equal_scalar(left: Any, right: Any) -> bool:
+    # Python treats True and False as the integers 1 and 0.
+    return isinstance(left, bool) == isinstance(right, bool) and left == right
 
 
 def validates(
@@ -90,9 +97,9 @@ def validates(
         if not validates(resolved, value, resolved_path, documents):
             return False
 
-    if "const" in schema and value != schema["const"]:
+    if "const" in schema and not equal_scalar(value, schema["const"]):
         return False
-    if "enum" in schema and value not in schema["enum"]:
+    if "enum" in schema and not any(equal_scalar(value, choice) for choice in schema["enum"]):
         return False
     schema_type = schema.get("type")
     if isinstance(schema_type, str) and not matches_type(value, schema_type):
@@ -105,7 +112,7 @@ def validates(
         pattern = schema.get("pattern")
         if isinstance(pattern, str) and re.fullmatch(pattern, value) is None:
             return False
-    if isinstance(value, int) and not isinstance(value, bool):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
         if "minimum" in schema and value < schema["minimum"]:
             return False
         if "maximum" in schema and value > schema["maximum"]:

@@ -19,9 +19,11 @@ import Foundation
 /// reaches this method.
 final class LabPermissiveRelayVerifier: BarnardRelayVerifier {
   func verifyRelayEnvelope(_ bytes: [UInt8], currentEnin: UInt32) -> BarnardRelayVerification {
+    // The relay passes only the signed envelope. Hop count is outside the signature.
     guard
+      let container = BarnardB005EnvelopeV2.encodeContainer(relayHopCount: 0, signedEnvelope: bytes),
       let verified = BarnardB005EnvelopeV2.verify(
-        container: bytes,
+        container: container,
         currentEnin: Int64(currentEnin),
         nameValidator: BarnardB005NativeDisplayNameNormalizer()
       )
@@ -31,7 +33,8 @@ final class LabPermissiveRelayVerifier: BarnardRelayVerifier {
 
     guard
       let validFrom = Self.clampToEnin(verified.validFromEnin),
-      let validThrough = Self.clampToEnin(verified.validThroughEnin)
+      let validThrough = Self.clampToEnin(verified.validThroughEnin),
+      let expires = Self.clampToEnin(verified.relayExpiresAtEnin)
     else {
       return .rejected
     }
@@ -41,7 +44,7 @@ final class LabPermissiveRelayVerifier: BarnardRelayVerifier {
       validFromEnin: validFrom,
       validThroughEnin: validThrough,
       // The lease may not outlive the envelope's own validity window.
-      relayExpiresAtEnin: validThrough
+      relayExpiresAtEnin: expires
     )
   }
 

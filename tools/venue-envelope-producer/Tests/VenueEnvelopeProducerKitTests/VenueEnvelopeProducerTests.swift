@@ -37,6 +37,30 @@ private enum Fixture {
 
 final class VenueEnvelopeProducerTests: XCTestCase {
 
+  func testDriverRejectsOversizeAndTrailingDataBeforeEOF() throws {
+    let products = Bundle(for: VenueEnvelopeProducerTests.self).bundleURL.deletingLastPathComponent()
+    for (bytes, reason) in [(Data([0, 0, 64, 1]), "descriptor exceeds"),
+                            (Data(repeating: 0, count: 37), "trailing bytes")] {
+      let process = Process()
+      process.executableURL = products.appendingPathComponent("VenueEnvelopeProducer")
+      process.arguments = ["--signed-envelope-stdin"]
+      let input = Pipe()
+      let errors = Pipe()
+      process.standardInput = input
+      process.standardError = errors
+      let done = expectation(description: reason)
+      process.terminationHandler = { _ in done.fulfill() }
+      try process.run()
+      try input.fileHandleForWriting.write(contentsOf: bytes)
+      wait(for: [done], timeout: 5)
+      try input.fileHandleForWriting.close()
+      process.waitUntilExit()
+      XCTAssertEqual(process.terminationStatus, 1)
+      let message = errors.fileHandleForReading.readDataToEndOfFile()
+      XCTAssertTrue(String(decoding: message, as: UTF8.self).contains(reason))
+    }
+  }
+
   func testDriverProducesRawSignedEnvelopeAndNotBLEContainer() throws {
     let descriptor = try JSONEncoder().encode(Fixture.descriptor())
     let frame = Fixture.frame(descriptor: descriptor)
@@ -172,7 +196,20 @@ final class VenueEnvelopeProducerTests: XCTestCase {
     guard case .success(let output) = VenueEnvelopeProducer.produce(Fixture.input()) else {
       return XCTFail("produce refused")
     }
-    XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: output.container, currentEnin: 6_000_001, nameValidator: BarnardB005NativeDisplayNameNormalizer(), recoverer: BarnardB005NativeRecoverer()), "refusing to write a fixture the Swift verifier itself rejects")
+    let url = try Self.repoRoot().appendingPathComponent("test-vectors/venue-envelope-producer-fixture.txt")
+    try writeFixture(container: output.container, to: url)
+  }
+
+  private func writeFixture(container: [UInt8], to url: URL) throws {
+    guard BarnardB005EnvelopeV2.verify(
+      container: container, currentEnin: 6_000_001,
+      nameValidator: BarnardB005NativeDisplayNameNormalizer(),
+      recoverer: BarnardB005NativeRecoverer()
+    ) != nil else {
+      throw NSError(domain: "VenueEnvelopeProducerTests", code: 2, userInfo: [
+        NSLocalizedDescriptionKey: "refusing to write a fixture the Swift verifier itself rejects"
+      ])
+    }
 
     let contents = """
     # Cross-language acceptance fixture for tools/venue-envelope-producer.
@@ -180,11 +217,18 @@ final class VenueEnvelopeProducerTests: XCTestCase {
     # key + real BarnardCoreSigning.signRecoverable, NOT a hand-written vector). Read by
     # BarnardVenueEnvelopeProducerFixtureTest.kt in packages/android/barnard, whose only
     # assertion is that Kotlin's BarnardB005EnvelopeV2.verify accepts these same bytes.
-    container_hex=\(hexString(output.container))
+    container_hex=\(hexString(container))
     current_enin=6000001
     """ + "\n"
-    let url = try Self.repoRoot().appendingPathComponent("test-vectors/venue-envelope-producer-fixture.txt")
     try contents.write(to: url, atomically: true, encoding: .utf8)
+  }
+
+  func testInvalidContainerCannotOverwriteFixture() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    try "keep".write(to: url, atomically: true, encoding: .utf8)
+    XCTAssertThrowsError(try writeFixture(container: [], to: url))
+    XCTAssertEqual(try String(contentsOf: url), "keep")
   }
 
   private static func repoRoot() throws -> URL {

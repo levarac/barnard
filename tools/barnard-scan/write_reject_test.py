@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Verify the v2 "no writable characteristics" invariant on a real peripheral.
 
-Scans for Barnard v2 peripherals, reads B002/B003/B004 (all should succeed),
+Scans for Barnard v2 peripherals, reads B002/B003/B004 (all should succeed,
+except that a peer that joined no event refuses B003 and serves an empty B004),
 then attempts to WRITE to each characteristic (all should fail with GATT
 error 0x03 = ATT_ERROR_WRITE_NOT_PERMITTED). This is the single strongest
 v2 security invariant because it guarantees "TEK never travels on the wire":
@@ -28,9 +29,11 @@ run. See README.md for setup.
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 
 from bleak import BleakClient, BleakScanner
+from bleak.exc import BleakError
 
 SERVICE_UUID = "0000b001-0000-1000-8000-00805f9b34fb"
 CHARS: dict[str, str] = {
@@ -68,20 +71,39 @@ async def _scan(timeout: float = 15.0):
     return found
 
 
+def _is_att_error(exc: Exception, code: int, operation: str) -> bool:
+    return isinstance(exc, BleakError) and (
+        getattr(exc, "error_code", None) == code
+        or re.search(
+            rf"\b{operation}\w*\s*not\s*permitted\b|\bCBATTErrorDomain\s+Code={code}\b"
+            rf"|\bATT(?: protocol)? error[: ]+0x0{code}\b",
+            str(exc), re.IGNORECASE,
+        ) is not None
+    )
+
+
 async def _probe(device) -> int:
     print(f"\n=== {device.address} ===")
     any_unexpected = 0
+    display_id_refused = False
+    event_hash = None
     try:
         async with BleakClient(device, timeout=15.0) as client:
             for label, uuid in CHARS.items():
-                # 1. Read — should succeed.
+                # 1. Read.
                 try:
                     value = bytes(await client.read_gatt_char(uuid))
+                    if label.startswith("B004"):
+                        event_hash = value
                     print(
                         f"  READ  {label:20s}: OK, {len(value)} bytes, hex={value.hex()}"
                     )
                 except Exception as exc:
                     print(f"  READ  {label:20s}: FAILED ({exc})")
+                    if label.startswith("B003") and _is_att_error(exc, 2, "read"):
+                        display_id_refused = True
+                    else:
+                        any_unexpected = 1
 
                 # 2. Write 4 arbitrary bytes — should be rejected with
                 #    ATT_ERROR_WRITE_NOT_PERMITTED (0x03).
@@ -94,12 +116,7 @@ async def _probe(device) -> int:
                     any_unexpected = 1
                 except Exception as exc:
                     msg = str(exc)
-                    lowered = msg.lower()
-                    rejected = (
-                        "permit" in lowered
-                        or "0x03" in msg
-                        or "writenotpermitted" in lowered
-                    )
+                    rejected = _is_att_error(exc, 3, "write")
                     label_prefix = (
                         "REJECTED as expected" if rejected else "ERR (unexpected form)"
                     )
@@ -109,6 +126,10 @@ async def _probe(device) -> int:
                     )
                     if not rejected:
                         any_unexpected = 1
+            # A peer that joined no event refuses B003 and serves an empty B004.
+            if display_id_refused and event_hash != b"":
+                print("  B003 refused by a peer that has joined an event")
+                any_unexpected = 1
     except Exception as exc:
         print(f"  connect failed: {exc}")
         return 1
