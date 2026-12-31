@@ -254,6 +254,7 @@ internal class BarnardController(
         beaconChain: BarnardCrypto.BeaconChainConfig,
         eventCode: String?
     ) {
+        require(eventCode == null || eventCode.isEmpty() || eventCode.isNotBlank()) { "Blank eventCode" }
         synchronized(gattCallback) {
             val seconds = eninSeconds.coerceIn(12L, 3600L)
             if (this.eninMode != eninMode || this.eninSeconds != seconds || this.beaconChain != beaconChain) {
