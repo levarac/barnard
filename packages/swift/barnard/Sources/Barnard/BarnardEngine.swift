@@ -358,7 +358,7 @@ public final class BarnardEngine: NSObject {
   /// place of the v1 payload while it is set.
   private var ownEnvelopeV2Container: Data?
   private var eventInfoSnapshots: [UUID: EventInfoSnapshot] = [:]
-  private let eventInfoRetryBudget = BarnardEventInfoRetryBudget()
+  let eventInfoRetryBudget = BarnardEventInfoRetryBudget()
 
   // MARK: - Spec 134 participant relay
 
@@ -375,7 +375,7 @@ public final class BarnardEngine: NSObject {
   /// Set around each relay call so the sink can name the cause of a start or
   /// stop. The relay's sink protocol carries no reason of its own.
   private var relayDecisionReason = "elected"
-  private var eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(startedAt: Date().timeIntervalSince1970)
+  private(set) var eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(startedAt: Date().timeIntervalSince1970)
   private var shouldStartScanWhenReady = false
   private var shouldStartAdvertiseWhenReady = false
   private var allowDuplicates = true
@@ -417,7 +417,7 @@ public final class BarnardEngine: NSObject {
   // MARK: - Central GATT State (per connection)
 
   private var peripheralCharacteristics: [UUID: [CBUUID: CBCharacteristic]] = [:]
-  private var peripheralReadValues: [UUID: PeripheralGattValues] = [:]
+  private(set) var peripheralReadValues: [UUID: PeripheralGattValues] = [:]
   private var b004ReadRetries: [UUID: Int] = [:]
   private let maxB004ReadRetries = 2
   private let b004ReadRetryDelaySeconds: TimeInterval = 0.25
@@ -1123,28 +1123,34 @@ public final class BarnardEngine: NSObject {
 
   private func startScanInternal() {
     let manager = ensureCentralManager()
+    startScanInternal(state: manager.state) {
+      let options: [String: Any] = [CBCentralManagerScanOptionAllowDuplicatesKey: allowDuplicates]
+      manager.scanForPeripherals(withServices: [discoveryServiceUUID], options: options)
+    }
+  }
+
+  func startScanInternal(state: CBManagerState, scan: () -> Void) {
     if isScanning {
       shouldStartScanWhenReady = false
       return
     }
-    guard manager.state == .poweredOn else {
-      if manager.state == .unknown || manager.state == .resetting {
+    guard state == .poweredOn else {
+      if state == .unknown || state == .resetting {
         shouldStartScanWhenReady = true
         emitDebug(level: "info", name: "scan_waiting_for_powered_on", data: [
-          "state": manager.state.rawValue,
+          "state": state.rawValue,
         ])
       } else {
         shouldStartScanWhenReady = false
-        emitConstraint(code: "bluetooth_not_ready", message: "CentralManager state=\(manager.state.rawValue)")
+        emitConstraint(code: "bluetooth_not_ready", message: "CentralManager state=\(state.rawValue)")
       }
       return
     }
     shouldStartScanWhenReady = false
-    let options: [String: Any] = [CBCentralManagerScanOptionAllowDuplicatesKey: allowDuplicates]
     let now = Date().timeIntervalSince1970
     eventInfoRetryBudget.reset(startingAt: now)
     eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(startedAt: now)
-    manager.scanForPeripherals(withServices: [discoveryServiceUUID], options: options)
+    scan()
     isScanning = true
     emitState(reasonCode: "scan_start")
     emitDebug(level: "info", name: "scan_start", data: ["allowDuplicates": allowDuplicates])
@@ -1302,21 +1308,24 @@ public final class BarnardEngine: NSObject {
     let id = peripheral.identifier
     peripheralsById[id] = peripheral
 
-    let now = Date()
+    guard canEnqueue(id, eventInfoOnly: eventInfoOnly, now: Date()) else { return }
+    connectQueue.append((id, eventInfoOnly))
+    pumpConnectQueue()
+  }
+
+  func canEnqueue(_ id: UUID, eventInfoOnly: Bool, now: Date) -> Bool {
     if !eventInfoOnly && isResolutionBackedOff(id, now: now) {
       emitResolutionBackoff(id, now: now)
-      return
+      return false
     }
 
-    if connectQueue.contains(where: { $0.id == id }) || (activePeripheral?.identifier == id) { return }
+    if connectQueue.contains(where: { $0.id == id }) || (activePeripheral?.identifier == id) { return false }
 
     if connectQueue.count >= maxConnectQueue {
       emitDebug(level: "warn", name: "connect_queue_full", data: ["max": maxConnectQueue])
-      return
+      return false
     }
-
-    connectQueue.append((id, eventInfoOnly))
-    pumpConnectQueue()
+    return true
   }
 
   private func pumpConnectQueue() {
@@ -1343,23 +1352,29 @@ public final class BarnardEngine: NSObject {
     guard let manager = centralManager else { return }
 
     connectQueue.removeFirst()
-    guard eventInfoRetryBudget.canConnect(nextId, now: now.timeIntervalSince1970, eventInfoOnly: next.eventInfoOnly) else {
+    guard beginGattAttempt(nextId, eventInfoOnly: next.eventInfoOnly, now: now) else {
       pumpConnectQueue()
       return
     }
     activePeripheral = p
     lastConnectAttemptAt[nextId] = now
 
-    peripheralReadValues[nextId] = PeripheralGattValues(
-      eventInfoAttempt: eventInfoRetryBudget.beginAttempt(nextId, now: now.timeIntervalSince1970),
-      eventInfoOnly: next.eventInfoOnly
-    )
     b004ReadRetries[nextId] = 0
 
     p.delegate = self
     manager.connect(p, options: nil)
     emitDebug(level: "trace", name: "connect_attempt", data: ["id": nextId.uuidString])
     armConnectWatchdog(for: nextId)
+  }
+
+  func beginGattAttempt(_ id: UUID, eventInfoOnly: Bool, now: Date) -> Bool {
+    let time = now.timeIntervalSince1970
+    guard eventInfoRetryBudget.canConnect(id, now: time, eventInfoOnly: eventInfoOnly) else { return false }
+    peripheralReadValues[id] = PeripheralGattValues(
+      eventInfoAttempt: eventInfoRetryBudget.beginAttempt(id, now: time),
+      eventInfoOnly: eventInfoOnly
+    )
+    return true
   }
 
   private func armConnectWatchdog(for id: UUID) {
@@ -1373,13 +1388,12 @@ public final class BarnardEngine: NSObject {
         "id": id.uuidString,
         "seconds": self.connectTimeoutSeconds,
       ])
-      if self.peripheralReadValues[id]?.waitingForEventInfo == true {
-        self.retryEventInfoRead(for: pinned, reason: "timeout")
-      } else if let values = self.peripheralReadValues[id], !self.resolveGattTimeout(id, values: values) {
-        self.retryAfterRpidBoundaryCrossing(pinned)
-      } else {
-        self.finishConnection(pinned)
-      }
+      self.handleGattTimeout(
+        id,
+        retryEventInfo: { self.retryEventInfoRead(for: pinned, reason: "timeout") },
+        retryBoundary: { self.retryAfterRpidBoundaryCrossing(pinned) },
+        finish: { self.finishConnection(pinned) }
+      )
       self.activePeripheral = nil
       self.schedulePendingBoundaryRetry(for: id)
       self.pumpConnectQueue()
@@ -1389,6 +1403,18 @@ public final class BarnardEngine: NSObject {
       deadline: .now() + connectTimeoutSeconds,
       execute: work
     )
+  }
+
+  func handleGattTimeout(
+    _ id: UUID, retryEventInfo: () -> Void, retryBoundary: () -> Void, finish: () -> Void
+  ) {
+    if peripheralReadValues[id]?.waitingForEventInfo == true {
+      retryEventInfo()
+    } else if let values = peripheralReadValues[id], !resolveGattTimeout(id, values: values) {
+      retryBoundary()
+    } else {
+      finish()
+    }
   }
 
   func resolveGattTimeout(_ id: UUID, values: PeripheralGattValues) -> Bool {
@@ -1600,37 +1626,50 @@ public final class BarnardEngine: NSObject {
 
   private func readEventInfoAfterResolution(for peripheral: CBPeripheral) {
     let id = peripheral.identifier
-    guard peripheralReadValues[id]?.eventInfoAttempt == true else {
+    let eventInfo = peripheralCharacteristics[id]?[eventInfoCharacteristicUUID]
+    guard beginEventInfoRead(id, available: eventInfo != nil), let eventInfo else {
       finishConnection(peripheral)
       return
     }
-    guard let eventInfo = peripheralCharacteristics[id]?[eventInfoCharacteristicUUID] else {
-      eventInfoRetryBudget.recordSemanticUnavailable(id)
-      emitDebug(level: "info", name: "gatt_event_info_unavailable", data: ["id": id.uuidString, "reason": "missing"])
-      finishConnection(peripheral)
-      return
-    }
-    peripheralReadValues[id]?.waitingForEventInfo = true
     peripheral.readValue(for: eventInfo)
   }
 
+  func beginEventInfoRead(_ id: UUID, available: Bool) -> Bool {
+    guard peripheralReadValues[id]?.eventInfoAttempt == true else { return false }
+    guard available else {
+      eventInfoRetryBudget.recordSemanticUnavailable(id)
+      emitDebug(level: "info", name: "gatt_event_info_unavailable", data: ["id": id.uuidString, "reason": "missing"])
+      return false
+    }
+    peripheralReadValues[id]?.waitingForEventInfo = true
+    return true
+  }
+
   private func retryEventInfoRead(for peripheral: CBPeripheral, reason: String) {
-    let id = peripheral.identifier
-    let now = Date().timeIntervalSince1970
-    let generation = discoveryGeneration
-    let deadline = eventInfoRetryBudget.recordRecoverableFailure(id, now: now)
-    emitDebug(level: "info", name: "gatt_event_info_unavailable", data: ["id": id.uuidString, "error": reason])
+    let retry = eventInfoRetry(peripheral.identifier, reason: reason, now: Date()) { [weak self, weak peripheral] only in
+      guard let peripheral else { return }
+      self?.enqueueConnect(peripheral, eventInfoOnly: only)
+    }
     finishConnection(peripheral)
-    guard let deadline else { return }
-    DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline - now)) { [weak self, weak peripheral] in
-      guard let self, let peripheral, self.isScanning, generation == self.discoveryGeneration else { return }
-      self.enqueueConnect(peripheral, eventInfoOnly: true)
+    if let retry {
+      DispatchQueue.main.asyncAfter(deadline: .now() + retry.delay, execute: retry.work)
     }
   }
 
-  private func endGattAttempt(_ id: UUID) {
+  func eventInfoRetry(
+    _ id: UUID, reason: String, now: Date, enqueue: @escaping (_ eventInfoOnly: Bool) -> Void
+  ) -> (delay: TimeInterval, work: DispatchWorkItem)? {
+    let work = discoveryRetry { enqueue(true) }
+    let time = now.timeIntervalSince1970
+    let deadline = eventInfoRetryBudget.recordRecoverableFailure(id, now: time)
+    emitDebug(level: "info", name: "gatt_event_info_unavailable", data: ["id": id.uuidString, "error": reason])
+    guard let deadline else { return nil }
+    return (max(0, deadline - time), work)
+  }
+
+  func endGattAttempt(_ id: UUID, now: Date = Date()) {
     guard peripheralReadValues.removeValue(forKey: id) != nil else { return }
-    eventInfoRetryBudget.endConnection(id, now: Date().timeIntervalSince1970)
+    eventInfoRetryBudget.endConnection(id, now: now.timeIntervalSince1970)
   }
 
   private func finishConnection(_ peripheral: CBPeripheral) {
@@ -1651,13 +1690,48 @@ public final class BarnardEngine: NSObject {
 
   private func schedulePendingBoundaryRetry(for id: UUID) {
     guard let peripheral = pendingBoundaryRetryPeripherals.removeValue(forKey: id) else { return }
-    let generation = discoveryGeneration
-    DispatchQueue.main.asyncAfter(deadline: .now() + rpidBoundaryRetryDelaySeconds) { [weak self, weak peripheral] in
-      guard let self = self, let peripheral = peripheral else { return }
-      if self.isScanning, generation == self.discoveryGeneration {
-        self.enqueueConnect(peripheral)
-      }
+    let retry = boundaryRetry { [weak self, weak peripheral] in
+      guard let peripheral else { return }
+      self?.enqueueConnect(peripheral)
     }
+    DispatchQueue.main.asyncAfter(deadline: .now() + retry.delay, execute: retry.work)
+  }
+
+  func boundaryRetry(_ enqueue: @escaping () -> Void) -> (delay: TimeInterval, work: DispatchWorkItem) {
+    (rpidBoundaryRetryDelaySeconds, discoveryRetry(enqueue))
+  }
+
+  private func discoveryRetry(_ enqueue: @escaping () -> Void) -> DispatchWorkItem {
+    let generation = discoveryGeneration
+    return DispatchWorkItem { [weak self] in
+      guard let self, self.isScanning, generation == self.discoveryGeneration else { return }
+      enqueue()
+    }
+  }
+
+  func shouldReadRpid(_ id: UUID, afterB004 value: Data) -> Bool {
+    peripheralReadValues[id]?.eventCodeHash = value
+    if peripheralReadValues[id]?.eventInfoOnly == true { return false }
+    let matches = eventCodeHashMatches(value)
+    emitDebug(level: "trace", name: "gatt_read_event_code_hash", data: [
+      "id": id.uuidString,
+      "bytes": value.count,
+      "isEmpty": value.isEmpty,
+      "matches": matches,
+    ])
+    if !matches {
+      markGattResolutionFailed(
+        id,
+        reason: "b004_mismatch",
+        recoverable: false,
+        extra: ["bytes": value.count]
+      )
+      emitDebug(level: "info", name: "gatt_b004_mismatch", data: [
+        "id": id.uuidString,
+        "bytes": value.count,
+      ])
+    }
+    return matches
   }
 
   // MARK: - Event Emission
@@ -2210,33 +2284,11 @@ extension BarnardEngine: CBPeripheralDelegate {
       )
       finishConnection(peripheral)
     case eventCodeHashCharacteristicUUID:
-      peripheralReadValues[id]?.eventCodeHash = value
-      if peripheralReadValues[id]?.eventInfoOnly == true {
+      if shouldReadRpid(id, afterB004: value) {
+        readRpidCharacteristic(for: peripheral)
+      } else {
         readEventInfoAfterResolution(for: peripheral)
-        return
       }
-      let matches = eventCodeHashMatches(value)
-      emitDebug(level: "trace", name: "gatt_read_event_code_hash", data: [
-        "id": id.uuidString,
-        "bytes": value.count,
-        "isEmpty": value.isEmpty,
-        "matches": matches,
-      ])
-      guard matches else {
-        markGattResolutionFailed(
-          id,
-          reason: "b004_mismatch",
-          recoverable: false,
-          extra: ["bytes": value.count]
-        )
-        emitDebug(level: "info", name: "gatt_b004_mismatch", data: [
-          "id": id.uuidString,
-          "bytes": value.count,
-        ])
-        readEventInfoAfterResolution(for: peripheral)
-        return
-      }
-      readRpidCharacteristic(for: peripheral)
 
     case rpidCharacteristicUUID:
       peripheralReadValues[id]?.rpid = value
@@ -2361,30 +2413,42 @@ extension BarnardEngine: CBPeripheralManagerDelegate {
   }
 
   private func respondEventInfoRead(_ peripheral: CBPeripheralManager, request: CBATTRequest) {
-    let id = request.central.identifier
+    processEventInfoRead(request.central.identifier, offset: request.offset, schedule: { delay, work in
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }) { value, status in
+      if let value { request.value = value }
+      peripheral.respond(to: request, withResult: status)
+    }
+  }
+
+  var eventInfoSnapshotCount: Int { eventInfoSnapshots.count }
+
+  func processEventInfoRead(
+    _ id: UUID, offset: Int, schedule: (TimeInterval, DispatchWorkItem) -> Void,
+    respond: (Data?, CBATTError.Code) -> Void
+  ) {
     let now = Date()
     if let previous = eventInfoSnapshots[id], now.timeIntervalSince(previous.lastRequest) >= 30 {
       eventInfoSnapshots.removeValue(forKey: id)
     }
-    if request.offset == 0 {
+    if offset == 0 {
       guard let value = eventInfoValueForRead() else {
-        peripheral.respond(to: request, withResult: .readNotPermitted)
+        respond(nil, .readNotPermitted)
         return
       }
       eventInfoSnapshots[id] = EventInfoSnapshot(value: value)
     }
     guard let snapshot = eventInfoSnapshots[id] else {
-      peripheral.respond(to: request, withResult: .invalidOffset)
+      respond(nil, .invalidOffset)
       return
     }
-    guard request.offset <= snapshot.value.count else {
+    guard offset <= snapshot.value.count else {
       eventInfoSnapshots.removeValue(forKey: id)
-      peripheral.respond(to: request, withResult: .invalidOffset)
+      respond(nil, .invalidOffset)
       return
     }
-    request.value = snapshot.value.subdata(in: request.offset..<snapshot.value.count)
-    peripheral.respond(to: request, withResult: .success)
-    if request.offset == snapshot.value.count {
+    respond(snapshot.value.subdata(in: offset..<snapshot.value.count), .success)
+    if offset == snapshot.value.count {
       eventInfoSnapshots.removeValue(forKey: id)
     } else {
       snapshot.lastRequest = now
@@ -2394,7 +2458,7 @@ extension BarnardEngine: CBPeripheralManagerDelegate {
         self.eventInfoSnapshots.removeValue(forKey: id)
       }
       snapshot.expiry = expiry
-      DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: expiry)
+      schedule(30, expiry)
     }
   }
 

@@ -12,6 +12,11 @@ import android.bluetooth.BluetoothProfile
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import org.levarac.barnard.BarnardCrypto.toHex
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -59,6 +64,165 @@ internal class BarnardGattExchangeTest {
         shadow.addDiscoverableService(service)
         shadow.setGattCallback(object : BluetoothGattCallback() {})
         connected()
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun detectionAndRssiUseTheEninThatGeneratedEachReporterRpid() {
+        val compute = controller.javaClass.getDeclaredMethod("computePayload", Long::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+        val expected = (compute.invoke(controller, 1_500_000L) as ByteArray).toHex()
+        val reports = mutableListOf<Pair<Long, String>>()
+        controller.onEvent = {
+            when (it) {
+                is BarnardEvent.Detection -> reports.add(it.detection.enin to it.detection.reporterRpid)
+                is BarnardEvent.RssiUpdate -> reports.add(it.update.enin to it.update.reporterRpid)
+                else -> Unit
+            }
+        }
+        rejectRead("displayIdCharUuid")
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        reads[device.address] = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        // A configuration change between payload generation and a second lookup would give a different ENIN.
+        var lookups = 0
+        controller.eninAt = { if (lookups++ == 0) 5u else 6u }
+        val rpid = characteristic("rpidCharUuid").apply { setValue(ByteArray(17) { 1 }) }
+        callback.onCharacteristicRead(gatt, rpid, BluetoothGatt.GATT_SUCCESS)
+        assertEquals(1, lookups)
+        lookups = 0
+        controller.javaClass.getDeclaredMethod(
+            "emitRssiUpdate", String::class.java, Int::class.javaPrimitiveType, Long::class.javaPrimitiveType
+        ).apply { isAccessible = true }.invoke(controller, device.address, -60, 1_500_000L)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(1, lookups)
+        assertEquals(listOf(5L to expected, 5L to expected), reports)
+    }
+
+    @Test
+    fun autoStartsANewSessionOnlyWhenScanActuallyStarts() {
+        val adapter = Shadow.extract<ShadowBluetoothAdapter>(BluetoothAdapter.getDefaultAdapter())
+        adapter.setIsMultipleAdvertisementSupported(false)
+        org.robolectric.Shadows.shadowOf(context as android.app.Application)
+            .grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
+        val session = field("eventInfoDiscoverySession")
+        val previous = session.get(controller)
+        budget.recordSemanticUnavailable(device.address)
+        adapter.setEnabled(false)
+        assertTrue(!controller.startAuto().scanningStarted)
+        assertSame(previous, session.get(controller))
+        assertTrue(!budget.canStart(device.address, System.currentTimeMillis()))
+        adapter.setEnabled(true)
+        assertTrue(controller.startAuto().scanningStarted)
+        val active = session.get(controller)
+        assertTrue(active !== previous)
+        assertTrue(budget.canStart(device.address, System.currentTimeMillis()))
+        budget.recordSemanticUnavailable(device.address)
+        controller.startScan()
+        assertSame(active, session.get(controller))
+        assertTrue(!budget.canStart(device.address, System.currentTimeMillis()))
+        controller.stopScan()
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun connectionFailureChargesEventInfoButExhaustionStillAllowsResolution() {
+        val budget = field("eventInfoRetryBudget").get(controller) as BarnardEventInfoRetryBudget
+        val enqueue = controller.javaClass.getDeclaredMethod(
+            "enqueueConnect", android.bluetooth.BluetoothDevice::class.java, Boolean::class.javaPrimitiveType
+        ).apply { isAccessible = true }
+        enqueue.invoke(controller, device, false)
+        val first = field("activeGatt").get(controller) as BluetoothGatt
+        assertTrue(!budget.canStart(device.address, System.currentTimeMillis()))
+        callback.onConnectionStateChange(first, BluetoothGatt.GATT_FAILURE, BluetoothProfile.STATE_DISCONNECTED)
+        val now = System.currentTimeMillis()
+        assertTrue(!budget.canStart(device.address, now))
+        assertTrue(budget.retryDue(device.address, now + 31_000))
+        // Robolectric's handler clock does not advance the wall clock used by these timers.
+        fun expireResolutionTimers() {
+            (field("lastConnectAttemptAtMs").get(controller) as MutableMap<*, *>).clear()
+            (field("resolutionBackoffUntilMs").get(controller) as MutableMap<*, *>).clear()
+        }
+        expireResolutionTimers()
+        val retries = budget.javaClass.getDeclaredField("retryAfterMs").apply { isAccessible = true }
+        (retries.get(budget) as MutableMap<String, Long>)[device.address] = now - 1
+        enqueue.invoke(controller, device, false)
+        val second = field("activeGatt").get(controller) as BluetoothGatt
+        callback.onConnectionStateChange(second, BluetoothGatt.GATT_FAILURE, BluetoothProfile.STATE_DISCONNECTED)
+        expireResolutionTimers()
+        assertTrue(!budget.canStart(device.address, now + 62_000))
+        enqueue.invoke(controller, device, true)
+        assertNull(field("activeGatt").get(controller))
+        enqueue.invoke(controller, device, false)
+        val resolution = field("activeGatt").get(controller) as BluetoothGatt
+        val pending = (field("peripheralReadValues").get(controller) as Map<*, *>)[device.address]!!
+        assertTrue(!pending.javaClass.getDeclaredField("eventInfoAttempt").apply { isAccessible = true }.getBoolean(pending))
+        callback.onConnectionStateChange(resolution, BluetoothGatt.GATT_FAILURE, BluetoothProfile.STATE_DISCONNECTED)
+    }
+
+    private fun whileBlockedBy(monitor: Any, operation: () -> Unit, check: () -> Unit) {
+        val started = CountDownLatch(1)
+        val task = FutureTask<Unit> {
+            started.countDown()
+            operation()
+        }
+        val thread = Thread(task)
+        synchronized(monitor) {
+            thread.start()
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            // Wait for contention or completion, with an upper bound even on a stalled worker.
+            for (i in 1..500) {
+                if (thread.state == Thread.State.BLOCKED || task.isDone) break
+                thread.join(10)
+            }
+            assertEquals(Thread.State.BLOCKED, thread.state)
+            check()
+        }
+        task.get(5, TimeUnit.SECONDS)
+    }
+
+    @Test
+    fun resetWaitsForInFlightGattCallbackBeforeClosingTheConnection() {
+        field("activeGatt").set(controller, gatt)
+        val reset = controller.javaClass.getDeclaredMethod("resetPeerDiscoveryState", String::class.java)
+            .apply { isAccessible = true }
+        whileBlockedBy(callback, { reset.invoke(controller, "scan_stop") }) {
+            assertSame(gatt, field("activeGatt").get(controller))
+            assertTrue(!shadow.isClosed)
+        }
+        assertNull(field("activeGatt").get(controller))
+        assertTrue(shadow.isClosed)
+    }
+
+    @Test
+    fun joinAndLeaveWaitForTheServerReadBeforePublishingANewEvent() {
+        controller.joinEvent("old-event")
+        val oldTek = controller.exportCurrentTek()
+        whileBlockedBy(controller, { controller.joinEvent("new-event") }) {
+            assertEquals("old-event", controller.getCurrentEventCode())
+            assertTrue(oldTek == controller.exportCurrentTek())
+        }
+        val newTek = controller.exportCurrentTek()
+        assertTrue(newTek != oldTek)
+        whileBlockedBy(controller, { controller.leaveEvent() }) {
+            assertEquals("new-event", controller.getCurrentEventCode())
+            assertTrue(newTek == controller.exportCurrentTek())
+        }
+        assertNull(controller.getCurrentEventCode())
+    }
+
+    @Test
+    @Config(shadows = [PendingGattServer::class])
+    fun queuedReadCannotOutliveTheServerDuringAnEventSwitch() {
+        val old = startWhileAdvertising(firstStart = true)
+        val hash = characteristic("eventCodeHashCharUuid")
+        whileBlockedBy(controller, {
+            old.gattServerCallback.onCharacteristicReadRequest(device, 1, 0, hash)
+        }) {
+            controller.joinEvent("new-event")
+        }
+        assertTrue(old.responses.isEmpty())
     }
 
     @Test

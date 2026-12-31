@@ -858,8 +858,10 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - Event Mode Control (internal helpers)
 
-    private fun currentEnin(timestampMs: Long = System.currentTimeMillis()): UInt {
-        return BarnardCrypto.calculateEnin(
+    private fun currentEnin(timestampMs: Long = System.currentTimeMillis()): UInt = eninAt(timestampMs)
+
+    internal var eninAt: (Long) -> UInt = { timestampMs ->
+        BarnardCrypto.calculateEnin(
             timestampMs = timestampMs,
             mode = eninMode,
             eninSeconds = eninSeconds,
