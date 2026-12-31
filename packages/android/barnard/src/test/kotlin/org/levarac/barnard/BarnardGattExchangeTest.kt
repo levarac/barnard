@@ -297,4 +297,22 @@ internal class BarnardGattExchangeTest {
             assertTrue(member.name, state.isEmpty())
         }
     }
+
+    @Test
+    @Config(shadows = [PendingGattServer::class])
+    fun snapshotExpiresThirtySecondsAfterLastContinuationWithoutAnotherRead() {
+        controller.joinEvent("fake-event")
+        controller.configureEventInfoServing(true, true, "Example")
+        val server = startWhileAdvertising(firstStart = true)
+        val info = characteristic("eventInfoCharUuid")
+        val snapshots = field("eventInfoSnapshots").get(controller) as Map<*, *>
+        val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        server.gattServerCallback.onCharacteristicReadRequest(device, 1, 0, info)
+        main.idleFor(20, java.util.concurrent.TimeUnit.SECONDS)
+        server.gattServerCallback.onCharacteristicReadRequest(device, 2, 1, info)
+        main.idleFor(29, java.util.concurrent.TimeUnit.SECONDS)
+        assertTrue(snapshots.size == 1)
+        main.idleFor(1, java.util.concurrent.TimeUnit.SECONDS)
+        assertTrue(snapshots.isEmpty())
+    }
 }

@@ -346,9 +346,13 @@ public final class BarnardEngine: NSObject {
   private var isAdvertising = false
   private var eventInfoServePolicy = BarnardEventInfoServePolicy()
   private var eventInfoDisplayName: String?
-  private struct EventInfoSnapshot {
-    var value: Data
-    var lastRequest: Date
+  private final class EventInfoSnapshot {
+    let value: Data
+    var lastRequest = Date()
+    var expiry: DispatchWorkItem?
+
+    init(value: Data) { self.value = value }
+    deinit { expiry?.cancel() }
   }
   /// A host-supplied, host-signed hop-zero v2 container (spec 122), served in
   /// place of the v1 payload while it is set.
@@ -2352,18 +2356,17 @@ extension BarnardEngine: CBPeripheralManagerDelegate {
   private func respondEventInfoRead(_ peripheral: CBPeripheralManager, request: CBATTRequest) {
     let id = request.central.identifier
     let now = Date()
-    eventInfoSnapshots = eventInfoSnapshots.filter { now.timeIntervalSince($0.value.lastRequest) <= 30 }
+    if let previous = eventInfoSnapshots[id], now.timeIntervalSince(previous.lastRequest) >= 30 {
+      eventInfoSnapshots.removeValue(forKey: id)
+    }
     if request.offset == 0 {
       guard let value = eventInfoValueForRead() else {
         peripheral.respond(to: request, withResult: .readNotPermitted)
         return
       }
-      eventInfoSnapshots[id] = EventInfoSnapshot(
-        value: value,
-        lastRequest: now
-      )
+      eventInfoSnapshots[id] = EventInfoSnapshot(value: value)
     }
-    guard var snapshot = eventInfoSnapshots[id] else {
+    guard let snapshot = eventInfoSnapshots[id] else {
       peripheral.respond(to: request, withResult: .invalidOffset)
       return
     }
@@ -2378,7 +2381,13 @@ extension BarnardEngine: CBPeripheralManagerDelegate {
       eventInfoSnapshots.removeValue(forKey: id)
     } else {
       snapshot.lastRequest = now
-      eventInfoSnapshots[id] = snapshot
+      snapshot.expiry?.cancel()
+      let expiry = DispatchWorkItem { [weak self, weak snapshot] in
+        guard let self, let snapshot, self.eventInfoSnapshots[id] === snapshot else { return }
+        self.eventInfoSnapshots.removeValue(forKey: id)
+      }
+      snapshot.expiry = expiry
+      DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: expiry)
     }
   }
 

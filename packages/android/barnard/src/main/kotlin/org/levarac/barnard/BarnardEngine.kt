@@ -148,7 +148,9 @@ public class BarnardEngine(private val appContext: Context) {
     private var eventInfoServePolicy = BarnardEventInfoServePolicy()
     @Volatile
     private var eventInfoDisplayName: String? = null
-    private data class EventInfoSnapshot(val value: ByteArray, @Volatile var lastRequestAtMs: Long)
+    private class EventInfoSnapshot(val value: ByteArray, var lastRequestAtMs: Long) {
+        var expiry: Runnable? = null
+    }
     private val eventInfoStateLock = Any()
     private val eventInfoSnapshots: MutableMap<String, EventInfoSnapshot> = ConcurrentHashMap()
     private val eventInfoRetryBudget = BarnardEventInfoRetryBudget()
@@ -2282,8 +2284,10 @@ public class BarnardEngine(private val appContext: Context) {
         // snapshot bookkeeping, because it advances the relay first.
         val offsetZeroValue = if (offset == 0) eventInfoValueForRead() else null
         val outcome = synchronized(eventInfoStateLock) {
-            val now = System.currentTimeMillis()
-            eventInfoSnapshots.entries.removeIf { now - it.value.lastRequestAtMs > 30_000L }
+            val now = android.os.SystemClock.elapsedRealtime()
+            eventInfoSnapshots[key]?.let {
+                if (now - it.lastRequestAtMs >= 30_000L) eventInfoSnapshots.remove(key)
+            }
             if (offset == 0) {
                 if (offsetZeroValue == null) {
                     return@synchronized Outcome(BluetoothGatt.GATT_READ_NOT_PERMITTED, null)
@@ -2299,7 +2303,21 @@ public class BarnardEngine(private val appContext: Context) {
                 return@synchronized Outcome(BluetoothGatt.GATT_INVALID_OFFSET, null)
             }
             val slice = if (offset == snapshot.value.size) ByteArray(0) else snapshot.value.copyOfRange(offset, snapshot.value.size)
-            if (offset == snapshot.value.size) eventInfoSnapshots.remove(key) else snapshot.lastRequestAtMs = now
+            snapshot.expiry?.let { mainHandler.removeCallbacks(it) }
+            if (offset == snapshot.value.size) {
+                eventInfoSnapshots.remove(key)
+            } else {
+                snapshot.lastRequestAtMs = now
+                val expiry = object : Runnable {
+                    override fun run() {
+                        synchronized(eventInfoStateLock) {
+                            if (eventInfoSnapshots[key]?.expiry === this) eventInfoSnapshots.remove(key)
+                        }
+                    }
+                }
+                snapshot.expiry = expiry
+                mainHandler.postDelayed(expiry, 30_000L)
+            }
             Outcome(BluetoothGatt.GATT_SUCCESS, slice, snapshot)
         }
         val responseSent = server.sendResponse(device, requestId, outcome.status, offset, outcome.value)
