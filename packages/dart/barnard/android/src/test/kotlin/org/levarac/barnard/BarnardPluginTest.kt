@@ -1,12 +1,16 @@
 package org.levarac.barnard
 
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.nio.ByteBuffer
+import org.levarac.barnard.BarnardCrypto.toHex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -28,6 +32,52 @@ internal class BarnardPluginTest {
             .edit()
             .clear()
             .commit()
+    }
+
+    @Test
+    fun controllersReadTheSameRestoredDeviceSecret() {
+        val seed = ByteArray(32) { 0x63 }
+        val eventCode = "EVT1"
+        val base = context
+        val defaults = base.getSharedPreferences("barnard", Context.MODE_PRIVATE)
+        // Stand in for protected storage. The restored seed exists only in memory.
+        val storage = object : SharedPreferences by defaults {
+            var reads = 0
+            override fun getString(key: String, defValue: String?): String? = when (key) {
+                "rpidSeed" -> {
+                    reads++
+                    Base64.encodeToString(seed, Base64.NO_WRAP)
+                }
+                "eventCode" -> eventCode
+                else -> defaults.getString(key, defValue)
+            }
+
+            override fun edit(): SharedPreferences.Editor = error("Restore must not write")
+        }
+        val host = object : ContextWrapper(base) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+                if (name == "barnard") storage else super.getSharedPreferences(name, mode)
+        }
+
+        val messenger = RecordingBinaryMessenger()
+        val controller = BarnardController(host, messenger)
+        val tek = RecordingResult()
+        controller.onMethodCall(MethodCall("exportCurrentTek", null), tek)
+        assertEquals(BarnardCrypto.deriveTekForEvent(seed, eventCode).toHex(), tek.value)
+        assertEquals(1, storage.reads)
+
+        val identity = BarnardIdentityController(host, messenger)
+        val publicKey = RecordingResult()
+        identity.onMethodCall(
+            MethodCall("signingPublicKey", mapOf("eventCode" to eventCode)),
+            publicKey
+        )
+        assertEquals(
+            BarnardSigning.deriveSigningKeyPair(seed, eventCode).publicKeyCompressed.toHex(),
+            publicKey.value
+        )
+        assertEquals(2, storage.reads)
     }
 
     @Test

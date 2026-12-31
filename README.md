@@ -143,6 +143,10 @@ in-repository development, and CI checks that their declarations stay aligned.
 
 ## Protocol and privacy references
 
+The [host restore contract](specs/092-owner-key/spec.md#host-restore-contract)
+explains which seeds to back up, how to check the restored public keys and
+which proofs remain valid after device loss.
+
 The [resolvable-ID v2 specification](specs/004-resolvable-id/spec.md) defines
 the current GATT service and the RPID wire form. The [schema README](schema/README.md)
 explains how the versioned JSON Schema directories relate to SDK contracts.

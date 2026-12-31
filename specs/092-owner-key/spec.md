@@ -81,6 +81,45 @@ owner key  -- SHA-256/ECDSA --> acknowledges the exact wallet endorsement
 independent backup and migration lifetime; `DeviceSecret` remains
 device-scoped.
 
+### Host restore contract
+
+For full recovery, protect and back up both independent 32-byte seeds in
+encrypted storage. Keep a trusted copy of the corresponding public keys
+with the holder's records. After restore, compare the compressed 33-byte
+keys byte for byte before claiming continuity.
+
+| Restored seed | Expected result |
+|---|---|
+| `AccountSecret` for the persona | `deriveOwnerKeyPair` reproduces the original `ownerPublicKey` across events. |
+| `DeviceSecret` for the device | For each original `EventCode`, `signingPublicKey` reproduces that event's `eventSigningPublicKey`. The same inputs also reproduce its TEK. |
+
+The host manages `AccountSecret` separately. Restore `DeviceSecret` before
+initializing either component so the engine and identity read the same
+seed from one protected store. If the store is locked, wait for access
+before deciding that a seed is missing.
+
+- In Swift, pass the same `BarnardCoreKeyStorage` instance to
+  `BarnardEngine(keyStorage:)` and `BarnardIdentity(keyStorage:)` for
+  `barnard.rpidSeed`. Flutter iOS hosts that register the plugin manually
+  can supply it once via `BarnardPlugin.register(with:keyStorage:)`.
+- On Android, supply a context whose `barnard` preferences return the
+  same protected store to both components. The `rpidSeed` entry holds
+  the Base64-encoded seed. Flutter Android uses the application context
+  for both controllers.
+
+If only `AccountSecret` survives, the owner key and its existing wallet
+bindings retain their original scope. Previously signed event records,
+RPID ownership proofs and self-proofs can still be verified with their
+original inputs and public keys. A self-proof covers only the named event
+key and ENIN range. It cannot establish fresh control of the old device.
+The owner key alone cannot recreate the old TEK, answer a new RPID
+challenge for the old device or sign with its event keys. A replacement
+`DeviceSecret` starts a new event identity even for the same `EventCode`.
+Issue a fresh self-proof for the new event key.
+
+If only `DeviceSecret` survives, the event keys remain usable but cannot
+recreate the owner key or issue self-proofs under it.
+
 ### Owner-key derivation
 
 `deriveOwnerKeyPair` accepts exactly 32 bytes and follows the existing

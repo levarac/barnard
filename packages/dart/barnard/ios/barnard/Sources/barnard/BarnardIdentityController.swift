@@ -8,7 +8,7 @@ import Foundation
 /// A **module separate from the sensing client** — its own
 /// `barnard/identity` method channel, not `barnard/methods` (owned by
 /// `BarnardBleController`). It shares the same on-device `DeviceSecret`
-/// storage (`UserDefaults` key `barnard.rpidSeed`) as `BarnardRpidGenerator`
+/// storage (key `barnard.rpidSeed`) as `BarnardRpidGenerator`
 /// so the signing identity is rooted in the same secret as the sensing
 /// client's TEK, but the private signing key it derives never crosses the
 /// method channel — only the public key and signatures do.

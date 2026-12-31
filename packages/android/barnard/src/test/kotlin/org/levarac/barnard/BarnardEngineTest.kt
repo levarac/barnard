@@ -4,7 +4,11 @@ package org.levarac.barnard
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
+import org.levarac.barnard.BarnardCrypto.toHex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -25,6 +29,44 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class BarnardEngineTest {
     private fun newContext(): Context = ApplicationProvider.getApplicationContext()
+
+    @Test
+    fun engineAndIdentityReadTheSameRestoredDeviceSecret() {
+        val seed = ByteArray(32) { 0x63 }
+        val eventCode = "EVT1"
+        val base = newContext()
+        val defaults = base.getSharedPreferences("barnard", Context.MODE_PRIVATE)
+        // Stand in for protected storage. The restored seed exists only in memory.
+        val storage = object : SharedPreferences by defaults {
+            var reads = 0
+            override fun getString(key: String, defValue: String?): String? = when (key) {
+                "rpidSeed" -> {
+                    reads++
+                    Base64.encodeToString(seed, Base64.NO_WRAP)
+                }
+                "eventCode" -> eventCode
+                else -> defaults.getString(key, defValue)
+            }
+
+            override fun edit(): SharedPreferences.Editor = error("Restore must not write")
+        }
+        val host = object : ContextWrapper(base) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+                if (name == "barnard") storage else super.getSharedPreferences(name, mode)
+        }
+
+        val engine = BarnardEngine(host)
+        assertEquals(BarnardCrypto.deriveTekForEvent(seed, eventCode).toHex(), engine.exportCurrentTek())
+        assertEquals(1, storage.reads)
+
+        val identity = BarnardIdentity(host)
+        assertEquals(
+            BarnardSigning.deriveSigningKeyPair(seed, eventCode).publicKeyCompressed.toHex(),
+            identity.signingPublicKey(eventCode),
+        )
+        assertEquals(2, storage.reads)
+    }
 
     @Test
     fun startsInAnonymousMode() {

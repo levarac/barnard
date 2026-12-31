@@ -5,6 +5,34 @@ import XCTest
 @testable import Barnard
 
 final class BarnardDeviceSecretStorageInjectionTests: XCTestCase {
+  func testEngineAndIdentityReadTheSameRestoredDeviceSecret() {
+    let key = "barnard.rpidSeed"
+    let secret = [UInt8](repeating: 0x63, count: 32)
+    let storage = RecordingKeyStorage(values: [key: secret])
+    let eventCode = "EVT1"
+    let defaults = UserDefaults.standard
+    let previousEvent = defaults.string(forKey: "barnard.eventCode")
+    defer { defaults.set(previousEvent, forKey: "barnard.eventCode") }
+    defaults.set(eventCode, forKey: "barnard.eventCode")
+
+    let engine = BarnardEngine(keyStorage: storage)
+    XCTAssertEqual(
+      engine.exportCurrentTek(),
+      BarnardCrypto.deriveTekForEvent(deviceSecret: Data(secret), eventCode: eventCode).hexString
+    )
+    XCTAssertEqual(storage.readKeys, [key])
+
+    let identity = BarnardIdentity(keyStorage: storage)
+    XCTAssertEqual(
+      identity.signingPublicKey(eventCode: eventCode),
+      BarnardSigning.deriveSigningKeyPair(
+        deviceSecret: Data(secret), eventCode: eventCode
+      ).publicKeyCompressed
+    )
+    XCTAssertEqual(storage.readKeys, [key, key])
+    XCTAssertTrue(storage.setBytesCalls.isEmpty)
+  }
+
   func testIdentityUsesInjectedDeviceSecretStorage() {
     let secret = [UInt8](repeating: 0x61, count: 32)
     let storage = RecordingKeyStorage(values: ["barnard.rpidSeed": secret])
@@ -68,6 +96,7 @@ private final class RecordingKeyStorage: BarnardCoreKeyStorage {
   }
 
   var values: [String: [UInt8]]
+  private(set) var readKeys: [String] = []
   private(set) var setBytesCalls: [SetBytesCall] = []
 
   init(values: [String: [UInt8]] = [:]) {
@@ -75,7 +104,8 @@ private final class RecordingKeyStorage: BarnardCoreKeyStorage {
   }
 
   func bytes(forKey key: String) -> [UInt8]? {
-    values[key]
+    readKeys.append(key)
+    return values[key]
   }
 
   func setBytes(_ bytes: [UInt8], forKey key: String) {
