@@ -668,6 +668,22 @@ class BarnardAdoptionCensusContractTest {
     }
 
     @Test
+    fun b005RejectsUnpairedSurrogatesEvenWithMatchingReplacementHash() {
+        val vectors = AdoptionCensusVectors.load()
+        for (malformed in listOf("\uD800", "\uDC00")) {
+            val replacement = String(malformed.toByteArray(Charsets.UTF_8), Charsets.UTF_8)
+            val input = candidateInput(vectors, 4u, 7u, 1540u, credentialAuthorityKey = 1, displayName = replacement)
+            val valid = BarnardB005V2Codec.decode(input.b005Bytes)
+            val error = assertThrows(BarnardAdoptionProtocolException::class.java) {
+                BarnardB005V2Codec.serialize(
+                    BarnardB005V2Payload(malformed, valid.b004AdoptionScopeHash, valid.credential, valid.census),
+                )
+            }
+            assertEquals(BarnardAdoptionProtocolError.INVALID_DISPLAY_NAME, error.reason)
+        }
+    }
+
+    @Test
     fun b005_rejectsC1UnicodeControlInDisplayName() {
         val vectors = AdoptionCensusVectors.load()
         val malformed = b005V2(
@@ -982,10 +998,10 @@ class BarnardAdoptionCensusContractTest {
         censusAuthorityKey: Int = 2,
         windowIndex: ULong? = null,
         effectiveWindow: ULong? = null,
+        displayName: String = vectors.string("display_name"),
     ): BoundCandidateInput {
         val credentialAuthority = authorityKey(vectors, credentialAuthorityKey)
         val censusAuthority = authorityKey(vectors, censusAuthorityKey)
-        val displayName = vectors.string("display_name")
         val unsignedCredential = BarnardAdoptionCredential.UnsignedBody(
             admissionMode = admissionMode,
             eventId = sha256(credentialAuthority.publicKey),

@@ -453,6 +453,7 @@ public object BarnardB005V2Codec {
     private fun canonicalDisplayNameBytes(value: String): ByteArray {
         val bytes = value.toByteArray(StandardCharsets.UTF_8)
         if (Normalizer.normalize(value, Normalizer.Form.NFC) != value || bytes.size !in 1..maximumDisplayNameBytes ||
+            String(bytes, StandardCharsets.UTF_8) != value ||
             value.any { it.code in 0x00..0x1f || it.code in 0x7f..0x9f }
         ) adoptionFailure(BarnardAdoptionProtocolError.INVALID_DISPLAY_NAME)
         return bytes
