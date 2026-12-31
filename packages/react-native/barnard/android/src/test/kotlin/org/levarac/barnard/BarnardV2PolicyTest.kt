@@ -6,6 +6,37 @@ import org.junit.Test
 
 internal class BarnardV2PolicyTest {
     @Test
+    fun rejectedServiceIsNotRememberedAndCanBeRetried() {
+        val registration = BarnardV2Policy.ServiceRegistration<Any>()
+        val first = Any()
+        val retry = Any()
+        assertFalse(registration.start(first) { false })
+        assertFalse(registration.hasServer())
+        assertTrue(registration.start(retry) { true })
+        assertTrue(registration.hasServer())
+        assertTrue(registration.registered == null)
+        assertTrue(registration.complete(retry, success = true))
+        assertTrue(registration.registered === retry)
+    }
+
+    @Test
+    fun serviceFailureAndStopAllowRestartAndIgnoreStaleCallbacks() {
+        val registration = BarnardV2Policy.ServiceRegistration<Any>()
+        val first = Any()
+        assertTrue(registration.start(first) { true })
+        assertTrue(registration.complete(first, success = false))
+        assertTrue(registration.clear() == null)
+        val second = Any()
+        assertTrue(registration.start(second) { true })
+        assertTrue(registration.clear() === second)
+        val retry = Any()
+        assertTrue(registration.start(retry) { true })
+        assertFalse(registration.complete(second, success = false))
+        assertTrue(registration.complete(retry, success = true))
+        assertTrue(registration.clear() === retry)
+    }
+
+    @Test
     fun onlySupportedRpidCanBecomeKnownPeer() {
         val rpid = ByteArray(17)
         rpid[0] = 2

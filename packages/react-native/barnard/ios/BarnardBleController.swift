@@ -47,9 +47,7 @@ final class BarnardBleController: NSObject {
   private var peripheralManager: CBPeripheralManager?
   private var pendingPermissionCompletions: [([String: Any]) -> Void] = []
 
-  private var rpidCharacteristic: CBMutableCharacteristic?
-  private var displayIdCharacteristic: CBMutableCharacteristic?
-  private var eventCodeHashCharacteristic: CBMutableCharacteristic?
+  private var serviceRegistration = BarnardV2Policy.ServiceRegistration.idle
 
   private var isScanning = false
   private var isAdvertising = false
@@ -517,7 +515,7 @@ final class BarnardBleController: NSObject {
 
   private func ensureGattService() {
     _ = ensurePeripheralManager()
-    if rpidCharacteristic != nil { return }
+    guard serviceRegistration.needsRegistration else { return }
     buildAndAddGattService()
   }
 
@@ -525,16 +523,12 @@ final class BarnardBleController: NSObject {
     guard let manager = peripheralManager, manager.state == .poweredOn else { return }
 
     manager.removeAllServices()
-    rpidCharacteristic = nil
-    displayIdCharacteristic = nil
-    eventCodeHashCharacteristic = nil
+    serviceRegistration = .idle
 
-    buildAndAddGattService()
-
-    emitDebug(level: "info", name: "gatt_service_rebuilt", data: nil)
+    buildAndAddGattService(rebuilding: true)
   }
 
-  private func buildAndAddGattService() {
+  private func buildAndAddGattService(rebuilding: Bool = false) {
     guard let manager = peripheralManager else { return }
 
     let rpidCh = CBMutableCharacteristic(
@@ -561,15 +555,8 @@ final class BarnardBleController: NSObject {
 
     let svc = CBMutableService(type: discoveryServiceUUID, primary: true)
     svc.characteristics = [rpidCh, displayIdCh, eventCodeHashCh]
+    serviceRegistration = .pending(svc, rebuilding: rebuilding)
     manager.add(svc)
-
-    rpidCharacteristic = rpidCh
-    displayIdCharacteristic = displayIdCh
-    eventCodeHashCharacteristic = eventCodeHashCh
-
-    emitDebug(level: "info", name: "gatt_service_added", data: [
-      "characteristics": ["RPID", "displayId", "EventCodeHash"],
-    ])
   }
 
   // MARK: - Connection Queue
@@ -1322,8 +1309,17 @@ extension BarnardBleController: CBPeripheralManagerDelegate {
   }
 
   func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
+    guard case .pending(_, let rebuilding) = serviceRegistration,
+          serviceRegistration.complete(service, success: error == nil) else { return }
     if let error = error {
       emitError(code: "gatt_service_add_failed", message: error.localizedDescription, recoverable: false)
+      return
+    }
+    emitDebug(level: "info", name: "gatt_service_added", data: [
+      "characteristics": ["RPID", "displayId", "EventCodeHash"],
+    ])
+    if rebuilding {
+      emitDebug(level: "info", name: "gatt_service_rebuilt", data: nil)
     }
   }
 

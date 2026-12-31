@@ -127,7 +127,7 @@ public class BarnardEngine(private val appContext: Context) {
         appContext.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val adapter: BluetoothAdapter? = bluetoothManager?.adapter
 
-    private var gattServer: BluetoothGattServer? = null
+    private val serviceRegistration = BarnardV2Policy.ServiceRegistration<BluetoothGattServer>()
 
     // MARK: - State
 
@@ -1005,7 +1005,7 @@ public class BarnardEngine(private val appContext: Context) {
         }
         if (isAdvertising) return
 
-        ensureGattServer()
+        if (!ensureGattServer()) return
 
         val localName = if (isDebugBuild()) {
             val deviceSecret = getOrCreateDeviceSecret()
@@ -1065,8 +1065,7 @@ public class BarnardEngine(private val appContext: Context) {
             debugOriginalName = null
         }
         isAdvertising = false
-        gattServer?.close()
-        gattServer = null
+        serviceRegistration.clear()?.close()
         synchronized(eventInfoStateLock) {
             eventInfoConnectionEpochs.clear()
             eventInfoSnapshots.clear()
@@ -1078,29 +1077,30 @@ public class BarnardEngine(private val appContext: Context) {
     // MARK: - GATT Server (v2)
 
     @SuppressLint("MissingPermission")
-    private fun ensureGattServer() {
-        if (gattServer != null) return
-        buildAndAddGattServer()
-    }
+    private fun ensureGattServer(): Boolean =
+        serviceRegistration.hasServer() || buildAndAddGattServer()
 
     @SuppressLint("MissingPermission")
     private fun rebuildGattServerIfNeeded() {
         if (!hasConnectPermission()) return
-        gattServer?.close()
-        gattServer = null
+        serviceRegistration.clear()?.close()
         if (isAdvertising) {
             buildAndAddGattServer()
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun buildAndAddGattServer() {
+    private fun buildAndAddGattServer(): Boolean {
         if (!hasConnectPermission()) {
             emitConstraint("permission_denied", "Missing BLUETOOTH_CONNECT permission", requiredAction = "grant_permission")
-            return
+            return false
         }
-        val manager = bluetoothManager ?: return
-        val server = manager.openGattServer(appContext, gattServerCallback)
+        val callback = GattServerCallback()
+        val server = bluetoothManager?.openGattServer(appContext, callback) ?: run {
+            emitError("gatt_service_add_failed", "openGattServer failed", recoverable = true)
+            return false
+        }
+        callback.server = server
 
         val service = BluetoothGattService(serviceUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
 
@@ -1135,11 +1135,12 @@ public class BarnardEngine(private val appContext: Context) {
         )
         service.addCharacteristic(eventInfoCh)
 
-        server.addService(service)
-        gattServer = server
-        emitDebug("info", "gatt_server_started", mapOf(
-            "characteristics" to listOf("RPID", "displayId", "EventCodeHash", "eventInfo")
-        ))
+        if (!serviceRegistration.start(server) { server.addService(service) }) {
+            server.close()
+            emitError("gatt_service_add_failed", "addService failed", recoverable = true)
+            return false
+        }
+        return true
     }
 
     // MARK: - RPID Payload Generation
@@ -2091,7 +2092,23 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - GATT Server Callback (v2)
 
-    private val gattServerCallback = object : BluetoothGattServerCallback() {
+    private inner class GattServerCallback : BluetoothGattServerCallback() {
+        lateinit var server: BluetoothGattServer
+
+        @SuppressLint("MissingPermission")
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+            val success = status == BluetoothGatt.GATT_SUCCESS
+            if (!serviceRegistration.complete(server, success)) return
+            if (!success) {
+                server.close()
+                emitError("gatt_service_add_failed", "status=$status", recoverable = true)
+                return
+            }
+            emitDebug("info", "gatt_server_started", mapOf(
+                "characteristics" to listOf("RPID", "displayId", "EventCodeHash", "eventInfo")
+            ))
+        }
+
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             val address = device.address ?: return
@@ -2110,7 +2127,7 @@ public class BarnardEngine(private val appContext: Context) {
             offset: Int,
             characteristic: BluetoothGattCharacteristic
         ) {
-            val server = gattServer ?: return
+            if (serviceRegistration.registered !== server) return
 
             when (characteristic.uuid) {
                 rpidCharUuid -> {
@@ -2185,7 +2202,7 @@ public class BarnardEngine(private val appContext: Context) {
             value: ByteArray?
         ) {
             // v2 has no writable characteristics.
-            val server = gattServer ?: return
+            if (serviceRegistration.registered !== server) return
             if (responseNeeded) {
                 server.sendResponse(device, requestId, BluetoothGatt.GATT_WRITE_NOT_PERMITTED, offset, null)
             }
