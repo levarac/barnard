@@ -530,6 +530,7 @@ internal class BarnardGattExchangeTest {
         callback.onConnectionStateChange(gatt, status, BluetoothProfile.STATE_DISCONNECTED)
         val late = characteristic("displayIdCharUuid").apply { setValue(ByteArray(4)) }
         callback.onCharacteristicRead(gatt, late, BluetoothGatt.GATT_SUCCESS)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 
         assertNull(field("activeGatt").get(controller))
         assertTrue(shadow.isClosed)
