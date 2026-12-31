@@ -28,6 +28,14 @@ driver draws the drafted summary from (see `RELEASING.md`).
 - **The B005 v2 encoder checks delegation certificates.** Swift and Kotlin
   refuse a certificate unless it passes the verifier's checks for this event
   at one or more ENINs in the relay window. Relay expiry remains exclusive.
+- **A replacement credential counts only from its boundary.** Verification
+  returns unverified until both the current time and the census reach its
+  effective window. It returned verified before.
+- **Swift: dates without a time window no longer crash.** For a date before
+  1970 or outside the range, `calculateEnin` returns 0 and `stableReadEnin`
+  returns nil. The React Native copy does the same.
+- **Swift adoption accepts a `Data` slice**, and the Kotlin adoption codec
+  refuses a display name with an unpaired surrogate.
 
 ## 0.10.0 — 2026-12-12
 
