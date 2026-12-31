@@ -42,7 +42,7 @@ class BarnardDeviceSecretEntryPointRaceTest {
     }
 }
 
-private class SilentBinaryMessenger : BinaryMessenger {
+internal class SilentBinaryMessenger : BinaryMessenger {
     override fun send(channel: String, message: ByteBuffer?) = Unit
     override fun send(channel: String, message: ByteBuffer?, callback: BinaryMessenger.BinaryReply?) = Unit
     override fun setMessageHandler(channel: String, handler: BinaryMessenger.BinaryMessageHandler?) = Unit

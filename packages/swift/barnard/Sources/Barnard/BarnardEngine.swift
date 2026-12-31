@@ -338,10 +338,7 @@ public final class BarnardEngine: NSObject {
 
   // MARK: - GATT Characteristics (Peripheral)
 
-  private var rpidCharacteristic: CBMutableCharacteristic?
-  private var displayIdCharacteristic: CBMutableCharacteristic?
-  private var eventCodeHashCharacteristic: CBMutableCharacteristic?
-  private var eventInfoCharacteristic: CBMutableCharacteristic?
+  private var serviceRegistration = BarnardV2Policy.ServiceRegistration.idle
 
   // MARK: - State
 
@@ -420,12 +417,13 @@ public final class BarnardEngine: NSObject {
   private let maxB004ReadRetries = 2
   private let b004ReadRetryDelaySeconds: TimeInterval = 0.25
 
-  private struct PeripheralGattValues {
+  struct PeripheralGattValues {
     var eventCodeHash: Data?
     var rpid: Data?
     var rpidReadStartedAt: Date?
     var rpidReadCompletedAt: Date?
     var detectedDisplayId: Data?
+    var waitingForDisplayId = false
   }
 
   // MARK: - Known Peers (for high-rate RSSI updates)
@@ -1182,6 +1180,7 @@ public final class BarnardEngine: NSObject {
   private func startAdvertiseInternal() {
     let manager = ensurePeripheralManager()
     if isAdvertising {
+      if manager.state == .poweredOn { ensureGattService(add: manager.add) }
       shouldStartAdvertiseWhenReady = false
       return
     }
@@ -1198,7 +1197,7 @@ public final class BarnardEngine: NSObject {
       return
     }
     shouldStartAdvertiseWhenReady = false
-    ensureGattService()
+    ensureGattService(add: manager.add)
     var ad: [String: Any] = [
       CBAdvertisementDataServiceUUIDsKey: [discoveryServiceUUID],
     ]
@@ -1232,28 +1231,17 @@ public final class BarnardEngine: NSObject {
 
   // MARK: - GATT Service Management
 
-  private func ensureGattService() {
-    _ = ensurePeripheralManager()
-    if rpidCharacteristic != nil { return }
-    buildAndAddGattService()
-  }
-
   private func rebuildGattServiceIfNeeded() {
     guard let manager = peripheralManager, manager.state == .poweredOn else { return }
 
     manager.removeAllServices()
-    rpidCharacteristic = nil
-    displayIdCharacteristic = nil
-    eventCodeHashCharacteristic = nil
-    eventInfoCharacteristic = nil
+    serviceRegistration = .idle
 
-    buildAndAddGattService()
-
-    emitDebug(level: "info", name: "gatt_service_rebuilt", data: nil)
+    ensureGattService(rebuilding: true, add: manager.add)
   }
 
-  private func buildAndAddGattService() {
-    guard let manager = peripheralManager else { return }
+  func ensureGattService(rebuilding: Bool = false, add: (CBMutableService) -> Void) {
+    guard serviceRegistration.needsRegistration else { return }
 
     // B002 RPID (Read only)
     let rpidCh = CBMutableCharacteristic(
@@ -1287,16 +1275,8 @@ public final class BarnardEngine: NSObject {
 
     let svc = CBMutableService(type: discoveryServiceUUID, primary: true)
     svc.characteristics = [rpidCh, displayIdCh, eventCodeHashCh, eventInfoCh]
-    manager.add(svc)
-
-    rpidCharacteristic = rpidCh
-    displayIdCharacteristic = displayIdCh
-    eventCodeHashCharacteristic = eventCodeHashCh
-    eventInfoCharacteristic = eventInfoCh
-
-    emitDebug(level: "info", name: "gatt_service_added", data: [
-      "characteristics": ["RPID", "displayId", "EventCodeHash", "eventInfo"],
-    ])
+    serviceRegistration = .pending(svc, rebuilding: rebuilding)
+    add(svc)
   }
 
   // MARK: - Connection Queue
@@ -1368,17 +1348,13 @@ public final class BarnardEngine: NSObject {
         "id": id.uuidString,
         "seconds": self.connectTimeoutSeconds,
       ])
-      self.markGattResolutionFailed(
-        id,
-        reason: "gatt_exchange_timeout",
-        recoverable: true,
-        extra: ["seconds": self.connectTimeoutSeconds]
-      )
-      self.centralManager?.cancelPeripheralConnection(pinned)
-      self.peripheralCharacteristics.removeValue(forKey: id)
-      self.peripheralReadValues.removeValue(forKey: id)
-      self.lastDiscoveryNameById.removeValue(forKey: id)
+      if let values = self.peripheralReadValues[id], !self.resolveGattTimeout(id, values: values) {
+        self.retryAfterRpidBoundaryCrossing(pinned)
+      } else {
+        self.finishConnection(pinned)
+      }
       self.activePeripheral = nil
+      self.schedulePendingBoundaryRetry(for: id)
       self.pumpConnectQueue()
     }
     connectWatchdog = work
@@ -1386,6 +1362,23 @@ public final class BarnardEngine: NSObject {
       deadline: .now() + connectTimeoutSeconds,
       execute: work
     )
+  }
+
+  func resolveGattTimeout(_ id: UUID, values: PeripheralGattValues) -> Bool {
+    if values.waitingForDisplayId {
+      emitDebug(level: "warn", name: "gatt_b003_read_failed", data: ["id": id.uuidString, "reason": "timeout"])
+      return resolveGattRpid(id, values: values)
+    }
+    // B005 shares the deadline and cannot change an already resolved or refused RPID.
+    if values.rpid == nil {
+      markGattResolutionFailed(
+        id,
+        reason: "gatt_exchange_timeout",
+        recoverable: true,
+        extra: ["seconds": connectTimeoutSeconds]
+      )
+    }
+    return true
   }
 
   private func cancelConnectWatchdog() {
@@ -1409,7 +1402,7 @@ public final class BarnardEngine: NSObject {
     connectCooldownWorkItem = nil
   }
 
-  private func isResolutionBackedOff(_ id: UUID, now: Date) -> Bool {
+  func isResolutionBackedOff(_ id: UUID, now: Date) -> Bool {
     guard let until = resolutionBackoffUntil[id] else { return false }
     if now < until { return true }
     resolutionBackoffUntil.removeValue(forKey: id)
@@ -1510,6 +1503,7 @@ public final class BarnardEngine: NSObject {
       completeGattExchange(for: peripheral)
       return
     }
+    peripheralReadValues[id]?.waitingForDisplayId = true
     peripheral.readValue(for: displayIdCh)
   }
 
@@ -1520,6 +1514,16 @@ public final class BarnardEngine: NSObject {
       return
     }
 
+    peripheralReadValues[id]?.waitingForDisplayId = false
+    guard resolveGattRpid(id, values: values) else {
+      retryAfterRpidBoundaryCrossing(peripheral)
+      return
+    }
+    readEventInfoAfterResolution(for: peripheral)
+  }
+
+  // A read spanning two ENINs needs a fresh exchange.
+  func resolveGattRpid(_ id: UUID, values: PeripheralGattValues) -> Bool {
     if let rpidData = values.rpid {
       let rssi = discoveredRssi[id] ?? 0
       let completedAt = values.rpidReadCompletedAt ?? Date()
@@ -1535,19 +1539,17 @@ public final class BarnardEngine: NSObject {
           "startedAt": (values.rpidReadStartedAt ?? completedAt).timeIntervalSince1970,
           "completedAt": completedAt.timeIntervalSince1970,
         ])
-        retryAfterRpidBoundaryCrossing(peripheral)
-        return
+        return false
       }
       let detectedDisplayId = values.detectedDisplayId?.hexString
-      emitDetection(
-        timestamp: completedAt,
-        rssi: rssi,
-        payload: rpidData,
-        detectedDisplayId: detectedDisplayId,
-        debugLocalName: lastDiscoveryNameById[id]
-      )
-
-      if rpidData.count == 17 {
+      if BarnardV2Policy.isSupportedRpid(rpidData) {
+        emitDetection(
+          timestamp: completedAt,
+          rssi: rssi,
+          payload: rpidData,
+          detectedDisplayId: detectedDisplayId,
+          debugLocalName: lastDiscoveryNameById[id]
+        )
         knownPeers[id] = KnownPeer(
           rpid: rpidData,
           enin: peerEnin,
@@ -1555,10 +1557,15 @@ public final class BarnardEngine: NSObject {
           debugLocalName: lastDiscoveryNameById[id]
         )
         resolutionBackoffUntil.removeValue(forKey: id)
+      } else if rpidData.count != 17 {
+        markGattResolutionFailed(id, reason: "payload_invalid_length", recoverable: false)
+        emitDebug(level: "warn", name: "payload_invalid_length", data: ["length": rpidData.count])
+      } else {
+        markGattResolutionFailed(id, reason: "payload_unsupported_version", recoverable: false)
+        emitDebug(level: "warn", name: "payload_unsupported_version", data: ["formatVersion": Int(rpidData[0])])
       }
     }
-
-    readEventInfoAfterResolution(for: peripheral)
+    return true
   }
 
   private func readEventInfoAfterResolution(for peripheral: CBPeripheral) {
@@ -1771,15 +1778,7 @@ public final class BarnardEngine: NSObject {
     detectedDisplayId: String?,
     debugLocalName: String? = nil
   ) {
-    guard payload.count == 17 else {
-      emitDebug(level: "warn", name: "payload_invalid_length", data: ["length": payload.count])
-      return
-    }
     let version = Int(payload[0])
-    if version != 1 {
-      emitDebug(level: "warn", name: "payload_unsupported_version", data: ["formatVersion": version])
-      return
-    }
 
     // Atomic snapshot: use the observation timestamp for both reporterRpid
     // and enin, so they always agree across ENIN boundaries.
@@ -1803,7 +1802,7 @@ public final class BarnardEngine: NSObject {
     )))
   }
 
-  private func emitRssiUpdate(peripheralId: UUID, rssi: Int, timestamp: Date) {
+  func emitRssiUpdate(peripheralId: UUID, rssi: Int, timestamp: Date) {
     guard isUsableRssi(rssi) else { return }
     guard let peer = knownPeers[peripheralId] else { return }
 
@@ -2231,7 +2230,15 @@ extension BarnardEngine: CBPeripheralDelegate {
 // MARK: - CBPeripheralManagerDelegate
 
 extension BarnardEngine: CBPeripheralManagerDelegate {
+  func updateGattServiceState(_ state: CBManagerState) {
+    // CoreBluetooth clears its service database below poweredOff. At poweredOff it only pauses.
+    if state.rawValue < CBManagerState.poweredOff.rawValue {
+      serviceRegistration = .idle
+    }
+  }
+
   public func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
+    updateGattServiceState(peripheral.state)
     resolvePendingPermissionCompletionsIfPossible()
     emitDebug(level: "info", name: "peripheral_state", data: ["state": peripheral.state.rawValue])
     if peripheral.state == .poweredOn, shouldStartAdvertiseWhenReady {
@@ -2242,8 +2249,21 @@ extension BarnardEngine: CBPeripheralManagerDelegate {
   }
 
   public func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
+    didAddGattService(service, error: error)
+  }
+
+  func didAddGattService(_ service: CBService, error: Error?) {
+    guard case .pending(_, let rebuilding) = serviceRegistration,
+          serviceRegistration.complete(service, success: error == nil) else { return }
     if let error = error {
       emitError(code: "gatt_service_add_failed", message: error.localizedDescription, recoverable: false)
+      return
+    }
+    emitDebug(level: "info", name: "gatt_service_added", data: [
+      "characteristics": ["RPID", "displayId", "EventCodeHash", "eventInfo"],
+    ])
+    if rebuilding {
+      emitDebug(level: "info", name: "gatt_service_rebuilt", data: nil)
     }
   }
 

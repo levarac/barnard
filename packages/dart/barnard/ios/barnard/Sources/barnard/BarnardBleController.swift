@@ -57,9 +57,7 @@ final class BarnardBleController: NSObject {
 
   // MARK: - GATT Characteristics (Peripheral)
 
-  private var rpidCharacteristic: CBMutableCharacteristic?
-  private var displayIdCharacteristic: CBMutableCharacteristic?
-  private var eventCodeHashCharacteristic: CBMutableCharacteristic?
+  private var serviceRegistration = BarnardV2Policy.ServiceRegistration.idle
 
   // MARK: - State
 
@@ -578,6 +576,7 @@ final class BarnardBleController: NSObject {
   private func startAdvertise() {
     let manager = ensurePeripheralManager()
     if isAdvertising {
+      if manager.state == .poweredOn { ensureGattService() }
       shouldStartAdvertiseWhenReady = false
       return
     }
@@ -628,7 +627,7 @@ final class BarnardBleController: NSObject {
 
   private func ensureGattService() {
     _ = ensurePeripheralManager()
-    if rpidCharacteristic != nil { return }
+    guard serviceRegistration.needsRegistration else { return }
     buildAndAddGattService()
   }
 
@@ -636,16 +635,12 @@ final class BarnardBleController: NSObject {
     guard let manager = peripheralManager, manager.state == .poweredOn else { return }
 
     manager.removeAllServices()
-    rpidCharacteristic = nil
-    displayIdCharacteristic = nil
-    eventCodeHashCharacteristic = nil
+    serviceRegistration = .idle
 
-    buildAndAddGattService()
-
-    emitDebug(level: "info", name: "gatt_service_rebuilt", data: nil)
+    buildAndAddGattService(rebuilding: true)
   }
 
-  private func buildAndAddGattService() {
+  private func buildAndAddGattService(rebuilding: Bool = false) {
     guard let manager = peripheralManager else { return }
 
     // B002 RPID (Read only)
@@ -674,15 +669,8 @@ final class BarnardBleController: NSObject {
 
     let svc = CBMutableService(type: discoveryServiceUUID, primary: true)
     svc.characteristics = [rpidCh, displayIdCh, eventCodeHashCh]
+    serviceRegistration = .pending(svc, rebuilding: rebuilding)
     manager.add(svc)
-
-    rpidCharacteristic = rpidCh
-    displayIdCharacteristic = displayIdCh
-    eventCodeHashCharacteristic = eventCodeHashCh
-
-    emitDebug(level: "info", name: "gatt_service_added", data: [
-      "characteristics": ["RPID", "displayId", "EventCodeHash"],
-    ])
   }
 
   // MARK: - Connection Queue
@@ -754,17 +742,22 @@ final class BarnardBleController: NSObject {
         "id": id.uuidString,
         "seconds": self.connectTimeoutSeconds,
       ])
-      self.markGattResolutionFailed(
-        id,
-        reason: "gatt_exchange_timeout",
-        recoverable: true,
-        extra: ["seconds": self.connectTimeoutSeconds]
-      )
-      self.centralManager?.cancelPeripheralConnection(pinned)
-      self.peripheralCharacteristics.removeValue(forKey: id)
-      self.peripheralReadValues.removeValue(forKey: id)
-      self.lastDiscoveryNameById.removeValue(forKey: id)
+      if self.peripheralReadValues[id]?.rpid != nil {
+        self.emitDebug(level: "warn", name: "gatt_b003_read_failed", data: ["id": id.uuidString, "reason": "timeout"])
+        self.completeGattExchange(for: pinned)
+      } else {
+        if self.peripheralReadValues[id] != nil {
+          self.markGattResolutionFailed(
+            id,
+            reason: "gatt_exchange_timeout",
+            recoverable: true,
+            extra: ["seconds": self.connectTimeoutSeconds]
+          )
+        }
+        self.finishConnection(pinned)
+      }
       self.activePeripheral = nil
+      self.schedulePendingBoundaryRetry(for: id)
       self.pumpConnectQueue()
     }
     connectWatchdog = work
@@ -921,15 +914,14 @@ final class BarnardBleController: NSObject {
         return
       }
       let detectedDisplayId = values.detectedDisplayId?.hexString
-      emitDetection(
-        timestamp: completedAt,
-        rssi: rssi,
-        payload: rpidData,
-        detectedDisplayId: detectedDisplayId,
-        debugLocalName: lastDiscoveryNameById[id]
-      )
-
-      if rpidData.count == 17 {
+      if BarnardV2Policy.isSupportedRpid(rpidData) {
+        emitDetection(
+          timestamp: completedAt,
+          rssi: rssi,
+          payload: rpidData,
+          detectedDisplayId: detectedDisplayId,
+          debugLocalName: lastDiscoveryNameById[id]
+        )
         knownPeers[id] = KnownPeer(
           rpid: rpidData,
           enin: peerEnin,
@@ -937,6 +929,12 @@ final class BarnardBleController: NSObject {
           debugLocalName: lastDiscoveryNameById[id]
         )
         resolutionBackoffUntil.removeValue(forKey: id)
+      } else if rpidData.count != 17 {
+        markGattResolutionFailed(id, reason: "payload_invalid_length", recoverable: false)
+        emitDebug(level: "warn", name: "payload_invalid_length", data: ["length": rpidData.count])
+      } else {
+        markGattResolutionFailed(id, reason: "payload_unsupported_version", recoverable: false)
+        emitDebug(level: "warn", name: "payload_unsupported_version", data: ["formatVersion": Int(rpidData[0])])
       }
     }
 
@@ -1015,15 +1013,7 @@ final class BarnardBleController: NSObject {
     detectedDisplayId: String?,
     debugLocalName: String? = nil
   ) {
-    guard payload.count == 17 else {
-      emitDebug(level: "warn", name: "payload_invalid_length", data: ["length": payload.count])
-      return
-    }
     let version = Int(payload[0])
-    if version != 1 {
-      emitDebug(level: "warn", name: "payload_unsupported_version", data: ["formatVersion": version])
-      return
-    }
 
     // Atomic snapshot: use the observation timestamp for both reporterRpid
     // and enin, so they always agree across ENIN boundaries.
@@ -1424,6 +1414,10 @@ extension BarnardBleController: CBPeripheralDelegate {
 
 extension BarnardBleController: CBPeripheralManagerDelegate {
   func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
+    // CoreBluetooth clears its service database below poweredOff. At poweredOff it only pauses.
+    if peripheral.state.rawValue < CBManagerState.poweredOff.rawValue {
+      serviceRegistration = .idle
+    }
     resolvePendingPermissionCompletionsIfPossible()
     emitDebug(level: "info", name: "peripheral_state", data: ["state": peripheral.state.rawValue])
     if peripheral.state == .poweredOn, shouldStartAdvertiseWhenReady {
@@ -1434,8 +1428,17 @@ extension BarnardBleController: CBPeripheralManagerDelegate {
   }
 
   func peripheralManager(_ peripheral: CBPeripheralManager, didAdd service: CBService, error: Error?) {
+    guard case .pending(_, let rebuilding) = serviceRegistration,
+          serviceRegistration.complete(service, success: error == nil) else { return }
     if let error = error {
       emitError(code: "gatt_service_add_failed", message: error.localizedDescription, recoverable: false)
+      return
+    }
+    emitDebug(level: "info", name: "gatt_service_added", data: [
+      "characteristics": ["RPID", "displayId", "EventCodeHash"],
+    ])
+    if rebuilding {
+      emitDebug(level: "info", name: "gatt_service_rebuilt", data: nil)
     }
   }
 

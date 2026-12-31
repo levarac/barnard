@@ -1,0 +1,220 @@
+// Use of this source code is governed by a BSD-style license.
+
+package org.levarac.barnard
+
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothProfile
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import java.util.UUID
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowBluetoothAdapter
+import org.robolectric.shadows.ShadowBluetoothGatt
+import org.robolectric.shadows.ShadowBluetoothGattServer
+
+// Delay the registration result until the test delivers onServiceAdded.
+@Implements(BluetoothGattServer::class)
+internal class PendingGattServer : ShadowBluetoothGattServer() {
+    @Implementation
+    fun addService(service: BluetoothGattService): Boolean = true
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+internal class BarnardGattExchangeTest {
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val controller = BarnardController(context, SilentBinaryMessenger())
+    private val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice("02:00:00:00:00:01")
+    private val gatt = ShadowBluetoothGatt.newInstance(device)
+    private val shadow = Shadow.extract<ShadowBluetoothGatt>(gatt)
+    private fun field(name: String) = controller.javaClass.getDeclaredField(name).apply { isAccessible = true }
+
+    private val callback = field("gattCallback").get(controller) as BluetoothGattCallback
+    private val service = BluetoothGattService(field("serviceUuid").get(controller) as UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+
+    private fun connected() {
+        field("activeGatt").set(controller, gatt)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+    }
+
+    private fun characteristic(name: String) = BluetoothGattCharacteristic(field(name).get(controller) as UUID, 0, 0)
+
+    // No PROPERTY_READ, so Android refuses the next read without a callback.
+    private fun rejectRead(name: String) {
+        service.addCharacteristic(characteristic(name))
+        shadow.addDiscoverableService(service)
+        shadow.setGattCallback(object : BluetoothGattCallback() {})
+        connected()
+    }
+
+    @Test
+    fun rejectedEventCodeHashReadReleasesSlot() {
+        rejectRead("eventCodeHashCharUuid")
+        callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+        assertTrue(shadow.isClosed)
+    }
+
+    @Test
+    fun rejectedRpidReadReleasesSlot() {
+        rejectRead("rpidCharUuid")
+        callback.onCharacteristicRead(gatt, characteristic("eventCodeHashCharUuid"), BluetoothGatt.GATT_SUCCESS)
+        assertTrue(shadow.isClosed)
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun rejectedDisplayIdReadKeepsDetectionAndReleasesSlot() {
+        rejectRead("displayIdCharUuid")
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        reads[device.address] = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        val rpid = ByteArray(17).apply { this[0] = 1 }
+        val characteristic = characteristic("rpidCharUuid").apply { setValue(rpid) }
+        callback.onCharacteristicRead(gatt, characteristic, BluetoothGatt.GATT_SUCCESS)
+        assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
+        assertTrue(shadow.isClosed)
+    }
+
+    @Test
+    fun rejectedDiscoveryReleasesSlotWithoutDisconnectCallback() {
+        // Robolectric refuses discovery when there are no discoverable services.
+        connected()
+        assertNull(field("activeGatt").get(controller))
+        assertTrue(shadow.isClosed)
+    }
+
+    @Test
+    fun acceptedDiscoveryKeepsOriginalExchangeDeadline() {
+        shadow.addDiscoverableService(service)
+        shadow.setGattCallback(object : BluetoothGattCallback() {})
+        val watchdog = Runnable {}
+        field("connectWatchdog").set(controller, watchdog)
+        connected()
+        assertSame(watchdog, field("connectWatchdog").get(controller))
+        assertSame(gatt, field("activeGatt").get(controller))
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun refusedRpidBacksOffWithoutRememberingPeer() {
+        shadow.addDiscoverableService(service)
+        shadow.setGattCallback(object : BluetoothGattCallback() {})
+        connected()
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        reads[device.address] = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        val unsupported = ByteArray(17).apply { this[0] = 2 }
+        val before = System.currentTimeMillis()
+        callback.onCharacteristicRead(gatt, characteristic("rpidCharUuid").apply { setValue(unsupported) }, BluetoothGatt.GATT_SUCCESS)
+
+        assertTrue((field("knownPeers").get(controller) as Map<*, *>).isEmpty())
+        val until = field("resolutionBackoffUntilMs").get(controller) as Map<String, Long>
+        assertTrue(until.getValue(device.address) in (before + 300_000)..(System.currentTimeMillis() + 300_000))
+
+        val deadline = until.getValue(device.address)
+        callback.onConnectionStateChange(gatt, BluetoothGatt.GATT_FAILURE, BluetoothProfile.STATE_DISCONNECTED)
+        assertTrue(until.getValue(device.address) == deadline)
+    }
+
+    private fun armWatchdog() {
+        val arm = controller.javaClass.declaredMethods.single { it.name == "armConnectWatchdog" }
+        arm.isAccessible = true
+        val start = android.os.SystemClock.uptimeMillis()
+        if (arm.parameterCount == 2) {
+            arm.invoke(controller, device.address, start)
+        } else {
+            arm.invoke(controller, gatt, device.address, start)
+        }
+    }
+
+    @Test
+    fun lateArmCannotReplaceNextConnectionDeadline() {
+        val nextDevice = BluetoothAdapter.getDefaultAdapter().getRemoteDevice("02:00:00:00:00:02")
+        val next = ShadowBluetoothGatt.newInstance(nextDevice)
+        val deadline = Runnable {}
+        field("activeGatt").set(controller, next)
+        field("connectWatchdog").set(controller, deadline)
+
+        armWatchdog()
+
+        assertSame(deadline, field("connectWatchdog").get(controller))
+    }
+
+    private fun startWhileAdvertising(firstStart: Boolean = false): ShadowBluetoothGattServer {
+        val adapter = Shadow.extract<ShadowBluetoothAdapter>(BluetoothAdapter.getDefaultAdapter())
+        adapter.setEnabled(true)
+        adapter.setIsMultipleAdvertisementSupported(true)
+        field("isAdvertising").setBoolean(controller, true)
+        val method = if (firstStart) "buildAndAddGattServer" else "startAdvertise"
+        controller.javaClass.getDeclaredMethod(method).apply { isAccessible = true }.invoke(controller)
+        val registration = field("serviceRegistration").get(controller)
+        val pending = registration.javaClass.getDeclaredField("pending").apply { isAccessible = true }
+        return Shadow.extract(pending.get(registration) as BluetoothGattServer)
+    }
+
+    @Test
+    @Config(shadows = [PendingGattServer::class])
+    fun failedServiceRegistrationCanRetryWhileAdvertising() {
+        val first = startWhileAdvertising(firstStart = true)
+        val registration = field("serviceRegistration").get(controller) as BarnardV2Policy.ServiceRegistration<*>
+        assertNull(registration.registered)
+        first.gattServerCallback.onServiceAdded(BluetoothGatt.GATT_FAILURE, service)
+        assertTrue(!registration.hasServer())
+        val retry = startWhileAdvertising()
+        assertSame(retry, startWhileAdvertising())
+        first.gattServerCallback.onServiceAdded(BluetoothGatt.GATT_SUCCESS, service)
+        assertNull(registration.registered)
+        retry.gattServerCallback.onServiceAdded(BluetoothGatt.GATT_SUCCESS, service)
+        assertSame(retry, Shadow.extract<ShadowBluetoothGattServer>(registration.registered as BluetoothGattServer))
+    }
+
+    @Test
+    @Config(shadows = [PendingGattServer::class])
+    fun pendingServerAnswersReadButFailedServerCannot() {
+        val server = startWhileAdvertising(firstStart = true)
+        val hash = characteristic("eventCodeHashCharUuid")
+        server.gattServerCallback.onCharacteristicReadRequest(device, 1, 0, hash)
+        assertTrue(server.responses.single().isEmpty())
+
+        server.gattServerCallback.onServiceAdded(BluetoothGatt.GATT_FAILURE, service)
+        server.gattServerCallback.onCharacteristicReadRequest(device, 2, 0, hash)
+        assertTrue(server.responses.size == 1)
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    fun displayIdTimeoutKeepsDetectionAndFreesSlotAtOriginalDeadline() {
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        val pending = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        values.getDeclaredField("rpid").apply { isAccessible = true }.set(pending, ByteArray(17).apply { this[0] = 1 })
+        values.getDeclaredField("waitingForDisplayId").apply { isAccessible = true }.setBoolean(pending, true)
+        reads[device.address] = pending
+        field("activeGatt").set(controller, gatt)
+        armWatchdog()
+
+        val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        main.idleFor(7_999, java.util.concurrent.TimeUnit.MILLISECONDS)
+        assertSame(gatt, field("activeGatt").get(controller))
+        main.idleFor(1, java.util.concurrent.TimeUnit.MILLISECONDS)
+
+        assertNull(field("activeGatt").get(controller))
+        assertTrue(shadow.isClosed)
+        assertTrue(reads.isEmpty())
+        assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
+    }
+}

@@ -122,6 +122,67 @@ final class BarnardEngineB002ReadResponseTests: XCTestCase {
   }
 }
 
+final class BarnardEngineGattTests: XCTestCase {
+  func testRefusedRpidIsNotCachedAndUsesRejectedBackoff() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let id = UUID()
+    var events: [BarnardEvent] = []
+    engine.onEvent = { events.append($0) }
+    let now = Date()
+    let values = BarnardEngine.PeripheralGattValues(rpid: Data(repeating: 2, count: 17))
+    XCTAssertTrue(engine.resolveGattRpid(id, values: values))
+    engine.emitRssiUpdate(peripheralId: id, rssi: -60, timestamp: now)
+    XCTAssertTrue(events.isEmpty)
+    XCTAssertTrue(engine.isResolutionBackedOff(id, now: now.addingTimeInterval(299)))
+    XCTAssertFalse(engine.isResolutionBackedOff(id, now: Date().addingTimeInterval(301)))
+  }
+
+  func testDisplayIdTimeoutEmitsOnceAtB002TimeAndEventInfoTimeoutDoesNotRepeatIt() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let id = UUID()
+    let completed = Date(timeIntervalSince1970: 1799)
+    var detections: [BarnardDetectionEvent] = []
+    engine.onEvent = { if case .detection(let event) = $0 { detections.append(event) } }
+    var values = BarnardEngine.PeripheralGattValues(
+      rpid: Data(repeating: 1, count: 17), rpidReadStartedAt: completed,
+      rpidReadCompletedAt: completed, waitingForDisplayId: true
+    )
+    XCTAssertTrue(engine.resolveGattTimeout(id, values: values))
+    let detection = try XCTUnwrap(detections.first)
+    XCTAssertEqual(detection.timestamp, completed)
+    XCTAssertNil(detection.detectedDisplayId)
+    values.waitingForDisplayId = false
+    XCTAssertTrue(engine.resolveGattTimeout(id, values: values))
+    XCTAssertEqual(detections.count, 1)
+  }
+
+  func testRegistrationRetriesAfterFailureAndResetButNotPowerOff() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    var added: [CBMutableService] = []
+    func start() { engine.ensureGattService { added.append($0) } }
+    start()
+    let initial = try XCTUnwrap(added.first)
+    start()
+    XCTAssertEqual(added.count, 1)
+    engine.didAddGattService(initial, error: NSError(domain: "test", code: 1))
+    start()
+    XCTAssertEqual(added.count, 2)
+    let retry = try XCTUnwrap(added.last)
+    engine.didAddGattService(retry, error: nil)
+    engine.updateGattServiceState(.poweredOff)
+    start()
+    XCTAssertEqual(added.count, 2)
+    engine.updateGattServiceState(.resetting)
+    start()
+    XCTAssertEqual(added.count, 3)
+    let interrupted = try XCTUnwrap(added.last)
+    engine.updateGattServiceState(.resetting)
+    engine.didAddGattService(interrupted, error: nil)
+    start()
+    XCTAssertEqual(added.count, 4)
+  }
+}
+
 private final class FixtureKeyStorage: BarnardCoreKeyStorage {
   static let secret = [UInt8](repeating: 0x42, count: 32)
 

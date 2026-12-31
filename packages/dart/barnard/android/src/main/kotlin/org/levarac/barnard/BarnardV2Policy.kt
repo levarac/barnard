@@ -1,6 +1,46 @@
 package org.levarac.barnard
 
 internal object BarnardV2Policy {
+    class ServiceRegistration<T : Any> {
+        private var pending: T? = null
+        @Volatile var registered: T? = null
+            private set
+
+        @Synchronized
+        fun hasServer(): Boolean = pending != null || registered != null
+
+        @Synchronized
+        fun owns(server: T): Boolean = pending === server || registered === server
+
+        @Synchronized
+        fun start(server: T, addService: () -> Boolean): Boolean {
+            if (hasServer()) return false
+            pending = server
+            if (addService()) return true
+            pending = null
+            return false
+        }
+
+        @Synchronized
+        fun complete(server: T, success: Boolean): Boolean {
+            if (pending !== server) return false
+            pending = null
+            if (success) registered = server
+            return true
+        }
+
+        @Synchronized
+        fun clear(): T? {
+            val server = pending ?: registered
+            pending = null
+            registered = null
+            return server
+        }
+    }
+
+    fun isSupportedRpid(payload: ByteArray): Boolean =
+        payload.size == 17 && payload[0].toInt() == 1
+
     fun shouldServeGattDisplayId(eventCode: String?): Boolean {
         return !eventCode.isNullOrEmpty()
     }

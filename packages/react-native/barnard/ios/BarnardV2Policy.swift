@@ -5,6 +5,27 @@ import Foundation
 /// Mirrors `BarnardV2Policy` on the Android side so the same review-fix
 /// rules are expressed in the same shape on both platforms.
 enum BarnardV2Policy {
+  enum ServiceRegistration {
+    case idle
+    case pending(AnyObject, rebuilding: Bool = false)
+    case registered
+
+    var needsRegistration: Bool {
+      if case .idle = self { return true }
+      return false
+    }
+
+    mutating func complete(_ service: AnyObject, success: Bool) -> Bool {
+      guard case .pending(let current, _) = self, current === service else { return false }
+      self = success ? .registered : .idle
+      return true
+    }
+  }
+
+  static func isSupportedRpid(_ payload: Data) -> Bool {
+    payload.count == 17 && payload.first == 1
+  }
+
   /// B003 displayId may only be served while the peripheral is joined to an event.
   /// Anonymous reads are rejected so the device-secret-derived TEK does not
   /// surface as a stable on-wire displayId.
