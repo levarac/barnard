@@ -12,3 +12,9 @@ class SchemaChecks(unittest.TestCase):
         for schema in ({"const": 1}, {"enum": [1]}):
             self.assertFalse(validates(schema, True, SCRIPTS, {}))
             self.assertTrue(validates(schema, 1.0, SCRIPTS, {}))
+
+    def test_integer_bounds_include_integral_floats(self):
+        schema = {"type": "integer", "minimum": 1, "maximum": 2}
+        self.assertTrue(validates(schema, 2.0, SCRIPTS, {}))
+        for invalid in (True, 1.5, 0.0, 3.0):
+            self.assertFalse(validates(schema, invalid, SCRIPTS, {}))
