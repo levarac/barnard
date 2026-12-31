@@ -655,7 +655,7 @@ public final class BarnardEngine: NSObject {
 
     if let eventCode = eventCode, !eventCode.isEmpty, eventCode != rpid.eventCode {
       resetPeerDiscoveryState(reason: "configure_event")
-      rpid.joinEvent(eventCode)
+      setJoinedEvent(eventCode)
       rebuildGattServiceIfNeeded()
       emitState(reasonCode: "configure_event")
     }
@@ -1057,9 +1057,16 @@ public final class BarnardEngine: NSObject {
     eventInfoSnapshots.removeAll()
   }
 
+  private func setJoinedEvent(_ code: String) {
+    if let previous = rpid.eventCode, !previous.utf8.elementsEqual(code.utf8) {
+      eventInfoDisplayName = nil
+    }
+    rpid.joinEvent(code)
+  }
+
   public func joinEvent(_ eventCode: String) {
     resetPeerDiscoveryState(reason: "join_event")
-    rpid.joinEvent(eventCode)
+    setJoinedEvent(eventCode)
     rebuildGattServiceIfNeeded()
     emitState(reasonCode: "join_event")
     emitDebug(level: "info", name: "join_event", data: [
@@ -1077,6 +1084,7 @@ public final class BarnardEngine: NSObject {
     // it: neither says the previous event ended, and a host that provisions a
     // container before joining would lose it.
     ownEnvelopeV2Container = nil
+    eventInfoDisplayName = nil
     rpid.leaveEvent()
     rebuildGattServiceIfNeeded()
     emitState(reasonCode: "leave_event")

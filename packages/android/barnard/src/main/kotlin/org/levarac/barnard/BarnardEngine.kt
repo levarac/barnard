@@ -393,8 +393,10 @@ public class BarnardEngine(private val appContext: Context) {
         eventDisplayName: String? = null,
     ) {
         eventDisplayName?.let(BarnardEventInfoCodec::validateEventDisplayName)
-        eventInfoServePolicy = BarnardEventInfoServePolicy(organizerDesignated, eventActiveForDiscovery)
-        eventInfoDisplayName = eventDisplayName
+        synchronized(eventInfoStateLock) {
+            eventInfoServePolicy = BarnardEventInfoServePolicy(organizerDesignated, eventActiveForDiscovery)
+            eventInfoDisplayName = eventDisplayName
+        }
     }
 
     /**
@@ -813,7 +815,10 @@ public class BarnardEngine(private val appContext: Context) {
         val deviceSecret = getOrCreateDeviceSecret()
         val nextTek = BarnardCrypto.deriveTekForEvent(deviceSecret, code)
         synchronized(this) {
-            eventCode = code
+            synchronized(eventInfoStateLock) {
+                if (eventCode != null && eventCode != code) eventInfoDisplayName = null
+                eventCode = code
+            }
             currentTek = nextTek
             rebuildGattServerIfNeeded()
             prefs.edit().putString("eventCode", code).apply()
@@ -837,8 +842,11 @@ public class BarnardEngine(private val appContext: Context) {
             // signature for an event the device has left. Joining and reconfiguring
             // do not clear it: neither says the previous event ended, and a host
             // that provisions a container before joining would lose it.
-            synchronized(eventInfoStateLock) { ownEnvelopeV2Container = null }
-            eventCode = null
+            synchronized(eventInfoStateLock) {
+                ownEnvelopeV2Container = null
+                eventInfoDisplayName = null
+                eventCode = null
+            }
             currentTek = nextTek
             rebuildGattServerIfNeeded()
             prefs.edit().remove("eventCode").apply()

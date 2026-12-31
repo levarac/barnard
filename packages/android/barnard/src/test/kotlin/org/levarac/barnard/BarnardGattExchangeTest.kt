@@ -62,6 +62,24 @@ internal class BarnardGattExchangeTest {
     }
 
     @Test
+    fun eventInfoNameOnlyAppliesToItsEvent() {
+        controller.joinEvent("fake-a")
+        controller.configureEventInfoServing(true, true, "Hall A")
+        controller.joinEvent("fake-a")
+        assertTrue(controller.eventInfoValueForRead() != null)
+        controller.joinEvent("fake-b")
+        assertNull(controller.eventInfoValueForRead())
+        controller.configureEventInfoServing(true, true, "Hall B")
+        assertTrue(controller.eventInfoValueForRead() != null)
+        controller.configure(eventCode = "fake-c")
+        assertNull(controller.eventInfoValueForRead())
+        controller.configureEventInfoServing(true, true, "Hall C")
+        controller.leaveEvent()
+        controller.joinEvent("fake-d")
+        assertNull(controller.eventInfoValueForRead())
+    }
+
+    @Test
     fun rejectedEventCodeHashReadReleasesSlot() {
         rejectRead("eventCodeHashCharUuid")
         callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)

@@ -123,6 +123,31 @@ final class BarnardEngineB002ReadResponseTests: XCTestCase {
 }
 
 final class BarnardEngineGattTests: XCTestCase {
+  func testEventInfoNameOnlyAppliesToItsEvent() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    defer { engine.leaveEvent() }
+    engine.joinEvent("fake-a")
+    try engine.configureEventInfoServing(
+      organizerDesignated: true, eventActiveForDiscovery: true, eventDisplayName: "Hall A"
+    )
+    engine.joinEvent("fake-a")
+    XCTAssertNotNil(engine.eventInfoValueForRead())
+    engine.joinEvent("fake-b")
+    XCTAssertNil(engine.eventInfoValueForRead())
+    try engine.configureEventInfoServing(
+      organizerDesignated: true, eventActiveForDiscovery: true, eventDisplayName: "Hall B"
+    )
+    XCTAssertNotNil(engine.eventInfoValueForRead())
+    engine.configure(eventCode: "fake-c")
+    XCTAssertNil(engine.eventInfoValueForRead())
+    try engine.configureEventInfoServing(
+      organizerDesignated: true, eventActiveForDiscovery: true, eventDisplayName: "Hall C"
+    )
+    engine.leaveEvent()
+    engine.joinEvent("fake-d")
+    XCTAssertNil(engine.eventInfoValueForRead())
+  }
+
   func testBoundaryRetryCanReadEventInfoAndRetainsPreviousFailure() throws {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     let budget = try XCTUnwrap(Mirror(reflecting: engine).children.first {
