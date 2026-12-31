@@ -20,6 +20,14 @@ MODULE_SPEC.loader.exec_module(GENERATOR)
 
 
 class B005EnvelopeVectorGeneratorTest(unittest.TestCase):
+    def test_digest_and_retry_vectors(self):
+        values = GENERATOR.parse_vectors(GENERATOR.SECP_VECTOR)
+        for name, digest in (("order", GENERATOR.N), ("above_order", GENERATOR.N + 1),
+                             ("retry", int(values["message_hash"], 16))):
+            self.assertEqual(values[name + "_hash"], f"{digest:064x}")
+        self.assertNotEqual(values["retry_r"], values["expected_r"])
+        self.assertEqual(GENERATOR.render_profile(), GENERATOR.SECP_VECTOR.read_text())
+
     def test_check_mode_reproduces_committed_vectors(self):
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts/b005-envelope-v2-generator.py"), "--check"],
