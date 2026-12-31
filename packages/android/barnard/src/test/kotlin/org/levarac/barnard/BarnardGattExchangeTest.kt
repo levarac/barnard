@@ -321,6 +321,42 @@ internal class BarnardGattExchangeTest {
     }
 
     @Test
+    @Config(shadows = [PendingGattServer::class])
+    fun relayProviderCanReadHostStateWhileGattReadWaitsForEnin() {
+        val server = startWhileAdvertising(firstStart = true)
+        val rpid = characteristic("rpidCharUuid")
+        val lock = field("eventInfoStateLock").get(controller)
+        val read = FutureTask<Unit> {
+            server.gattServerCallback.onCharacteristicReadRequest(device, 1, 0, rpid)
+        }
+        controller.configureParticipantRelay(
+            verifier = BarnardRelayVerifier { _, _ -> BarnardRelayVerification.Rejected },
+            joinedEventProvider = BarnardRelayJoinedEventProvider {
+                assertTrue(Thread.holdsLock(lock))
+                val reader = Thread(read, "GATT read").apply { isDaemon = true }
+                reader.start()
+                awaitBlockedBy(reader, lock)
+                val state = controller.getState()
+                val capabilities = controller.getCapabilities()
+                assertTrue(state.isAdvertising)
+                assertEquals(state.eninSeconds, capabilities.eninSeconds)
+                assertEquals(32, controller.getCurrentRpi().length)
+                null
+            },
+        )
+        // Create the relay without a radio observation. Bound the whole callback, including re-entry.
+        synchronized(lock) {
+            controller.javaClass.getDeclaredMethod("ensureParticipantRelayLocked")
+                .apply { isAccessible = true }.invoke(controller)
+        }
+        val timer = FutureTask<Unit> { controller.relayTimerDidFire() }
+        Thread(timer, "relay timer").apply { isDaemon = true }.start()
+        timer.get(10, TimeUnit.SECONDS)
+        read.get(5, TimeUnit.SECONDS)
+        assertEquals(17, server.responses.single().size)
+    }
+
+    @Test
     fun resetWaitsForInFlightGattCallbackBeforeClosingTheConnection() {
         field("activeGatt").set(controller, gatt)
         val reset = controller.javaClass.getDeclaredMethod("resetPeerDiscoveryState", String::class.java)

@@ -362,28 +362,32 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - Public API
 
-    @Synchronized
-    public fun getCapabilities(): BarnardCapabilities = BarnardCapabilities(
-        supportedTransports = listOf("ble"),
-        supportsConnectionlessRpid = false,
-        supportsGattFallback = true,
-        supportsBackground = false,
-        supportsHighRateRssi = false,
-        eninMode = BarnardEninMode.fromInternal(eninMode),
-        eninSeconds = eninSeconds,
-        beaconChain = beaconChainInfo(),
-    )
+    // Relay providers may read host state while holding eventInfoStateLock. A GATT
+    // read takes the engine monitor first, so these readers must never acquire it.
+    public fun getCapabilities(): BarnardCapabilities = synchronized(eventInfoStateLock) {
+        BarnardCapabilities(
+            supportedTransports = listOf("ble"),
+            supportsConnectionlessRpid = false,
+            supportsGattFallback = true,
+            supportsBackground = false,
+            supportsHighRateRssi = false,
+            eninMode = BarnardEninMode.fromInternal(eninMode),
+            eninSeconds = eninSeconds,
+            beaconChain = beaconChainInfo(),
+        )
+    }
 
-    @Synchronized
-    public fun getState(): BarnardState = BarnardState(
-        isScanning = isScanning,
-        isAdvertising = isAdvertising,
-        eventCode = eventCode,
-        eninMode = BarnardEninMode.fromInternal(eninMode),
-        eninSeconds = eninSeconds,
-        beaconChain = beaconChainInfo(),
-        reasonCode = null,
-    )
+    public fun getState(): BarnardState = synchronized(eventInfoStateLock) {
+        BarnardState(
+            isScanning = isScanning,
+            isAdvertising = isAdvertising,
+            eventCode = eventCode,
+            eninMode = BarnardEninMode.fromInternal(eninMode),
+            eninSeconds = eninSeconds,
+            beaconChain = beaconChainInfo(),
+            reasonCode = null,
+        )
+    }
 
     public fun configure(
         eninMode: BarnardEninMode = BarnardEninMode.FIXED_LENGTH,
@@ -720,10 +724,10 @@ public class BarnardEngine(private val appContext: Context) {
 
     public fun getMyDisplayId(): String = BarnardCrypto.displayIdString(currentTek)
 
-    @Synchronized
     public fun getCurrentRpi(): String {
-        val rpik = BarnardCrypto.deriveRpik(currentTek)
-        val rpi = BarnardCrypto.generateRpi(rpik, currentEnin())
+        val (tek, enin) = synchronized(eventInfoStateLock) { currentTek to currentEnin() }
+        val rpik = BarnardCrypto.deriveRpik(tek)
+        val rpi = BarnardCrypto.generateRpi(rpik, enin)
         return rpi.toHex()
     }
 
@@ -884,8 +888,8 @@ public class BarnardEngine(private val appContext: Context) {
             synchronized(eventInfoStateLock) {
                 if (eventCode != null && eventCode != code) eventInfoDisplayName = null
                 eventCode = code
+                currentTek = nextTek
             }
-            currentTek = nextTek
             rebuildGattServerIfNeeded()
             prefs.edit().putString("eventCode", code).apply()
         }
@@ -912,8 +916,8 @@ public class BarnardEngine(private val appContext: Context) {
                 ownEnvelopeV2Container = null
                 eventInfoDisplayName = null
                 eventCode = null
+                currentTek = nextTek
             }
-            currentTek = nextTek
             rebuildGattServerIfNeeded()
             prefs.edit().remove("eventCode").apply()
         }
@@ -1309,17 +1313,8 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - Event Emission
 
-    @Synchronized
     private fun emitState(reasonCode: String?) {
-        val state = BarnardState(
-            isScanning = isScanning,
-            isAdvertising = isAdvertising,
-            eventCode = eventCode,
-            eninMode = BarnardEninMode.fromInternal(eninMode),
-            eninSeconds = eninSeconds,
-            beaconChain = beaconChainInfo(),
-            reasonCode = reasonCode,
-        )
+        val state = getState().copy(reasonCode = reasonCode)
         mainHandler.post { onEvent?.invoke(BarnardEvent.State(state)) }
     }
 
