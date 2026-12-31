@@ -1,3 +1,4 @@
+import { canStartAuto, permissionStatusLabel } from './permissions';
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   SafeAreaView,
@@ -26,16 +27,6 @@ interface Detection {
   timestamp: string;
   transport: string;
 }
-
-const permissionStatusLabel = (status: BarnardPermissionStatus | null): string => {
-  if (!status) return 'Checking';
-  if (status.missingPermissions.length === 0) return 'Allowed';
-  if (status.blockedPermissions.length > 0) return 'Open Settings';
-  if (status.missingPermissions.includes('ios.bluetooth')) {
-    return 'Not determined';
-  }
-  return status.missingPermissions.join(', ');
-};
 
 const App = () => {
   const [manager] = useState(() => new BarnardManager());
@@ -75,7 +66,7 @@ const App = () => {
           : 'Please grant all Bluetooth permissions',
       );
     }
-    return granted;
+    return canStartAuto(status);
   }, [manager]);
 
   const refreshIdentity = useCallback(async () => {
@@ -160,11 +151,13 @@ const App = () => {
   }, [manager, refreshIdentity, refreshPermissions]);
 
   const handleStartAuto = async () => {
-    if (!permissionsGranted) {
-      const granted = await requestPermissions();
-      if (!granted) return;
-    }
     try {
+      const status = await refreshPermissions();
+      if (status.missingPermissions.length > 0) {
+        if (!(await requestPermissions())) return;
+      } else if (!canStartAuto(status)) {
+        return;
+      }
       const result = await manager.startAuto({
         scan: { allowDuplicates: true },
         advertise: { formatVersion: 1 },
@@ -254,6 +247,8 @@ const App = () => {
           <View style={styles.buttonRow}>
             <Button
               title={state.isScanning || state.isAdvertising ? 'Stop All' : 'Start All'}
+              disabled={!state.isScanning && !state.isAdvertising &&
+                permissionStatus !== null && permissionsGranted && !canStartAuto(permissionStatus)}
               onPress={state.isScanning || state.isAdvertising ? handleStopAuto : handleStartAuto}
               color={state.isScanning || state.isAdvertising ? '#dc3545' : '#28a745'}
             />
