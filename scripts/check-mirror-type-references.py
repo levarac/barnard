@@ -26,6 +26,16 @@ import sys
 from pathlib import Path
 
 
+CORE_IMPORTS = {
+    "BarnardCore": {
+        "Dispatch",  # Serial key storage transactions
+        "CSecp256k1",  # Vendored signing backend on Apple platforms
+    },
+    "BarnardCoreC": {"BarnardCore"},  # C ABI wrappers
+}
+SWIFT_IMPORT = re.compile(
+    r"\bimport\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?([^\s.;]+)"
+)
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 STRING_START = re.compile(r'(#+)?("""|"|\')')
 DECLARATIONS = {
@@ -142,6 +152,14 @@ def manifest_paths(root, language):
             for entry in entries]
 
 
+def unlisted_imports(path, code, allowed):
+    for match in SWIFT_IMPORT.finditer(code):
+        module = match.group(1).strip("`")
+        if module not in allowed:
+            line = code.count("\n", 0, match.start()) + 1
+            yield f"Unexpected import {module}: {path}:{line}"
+
+
 def check(root, language):
     if language == "swift":
         origin = root / "packages/swift/barnard/Sources"
@@ -159,6 +177,8 @@ def check(root, language):
             raise ValueError(f"unsupported Swift extended regex (#/) in source: {path}")
         return lexical_views(text)
 
+    invalid_imports = []
+
     def inventory(directory):
         if not directory.is_dir():
             raise ValueError(f"missing production source directory: {directory}")
@@ -166,6 +186,10 @@ def check(root, language):
         for path in sorted(directory.rglob("*")):
             if path.is_file() and path.suffix in suffixes:
                 code, _ = source_views(path)
+                if language == "swift" and directory == origin:
+                    allowed = CORE_IMPORTS.get(path.relative_to(origin).parts[0])
+                    if allowed is not None:
+                        invalid_imports.extend(unlisted_imports(path.relative_to(root), code, allowed))
                 for name in declarations(code, language):
                     result.setdefault(name, []).append(path.relative_to(root))
         return result
@@ -174,7 +198,9 @@ def check(root, language):
     mirror_types = inventory(mirror)
     missing = native_types.keys() - mirror_types.keys()
     paths = manifest_paths(root, language)
-    status, checked, failures = 0, 0, 0
+    for error in invalid_imports:
+        print(error)
+    status, checked, failures = int(bool(invalid_imports)), 0, 0
     for relative, mirror_relative in paths:
         path = origin / relative if language == "swift" else origin / "kotlin/org/levarac/barnard" / relative
         if not path.is_file():

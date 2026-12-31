@@ -194,6 +194,23 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
     XCTAssertNotEqual(legacyB004, try AdoptionCensusVectors.load().bytes("b004_adoption_scope_hash"))
   }
 
+  func testCredentialWindowAtAdoption() throws {
+    let vectors = try AdoptionCensusVectors.load()
+    let policy = try domainPolicy(vectors)
+    let input = try candidateInput(vectors, qualified: 4, eligible: 7, observedAt: 9_990,
+      credentialAuthorityKey: 1, windowIndex: 33, validFrom: 9_990)
+    let candidate = try BarnardVerifiedCensusCandidate.decodeAndBind(
+      b005Bytes: input.b005Bytes, registryDefinition: input.registryDefinition, observedAtUnixSeconds: 9_990)
+    for time: UInt64 in [9_990, 9_999] {
+      XCTAssertEqual(BarnardAdoptionDecision.evaluate(candidates: [candidate], domainPolicy: policy, nowUnixSeconds: time),
+        .autoAdopt(credentialId: candidate.credentialId))
+    }
+    for time: UInt64 in [9_989, 10_000, 10_005] {
+      XCTAssertEqual(BarnardAdoptionDecision.evaluate(candidates: [candidate], domainPolicy: policy, nowUnixSeconds: time),
+        .requiresChooser(.staleCandidate))
+    }
+  }
+
   func testRegistryGateAndCrossEventMajorityChooseOnlyAQualifiedOpenWinner() throws {
     let vectors = try AdoptionCensusVectors.load()
     let policy = try domainPolicy(vectors)
@@ -900,7 +917,8 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
     admissionMode: BarnardAdoptionAdmissionMode = .open,
     credentialAuthorityKey: Int,
     censusAuthorityKey: Int = 2,
-    windowIndex: UInt64? = nil
+    windowIndex: UInt64? = nil,
+    validFrom: UInt64 = 0
   ) throws -> BoundCandidateInput {
     let credentialAuthority = try authorityKey(vectors, index: credentialAuthorityKey)
     let censusAuthority = try authorityKey(vectors, index: censusAuthorityKey)
@@ -910,7 +928,7 @@ final class BarnardAdoptionCensusContractTests: XCTestCase {
       eventId: BarnardCrypto.sha256(credentialAuthority.publicKey),
       b004AdoptionScopeHash: try vectors.bytes("b004_adoption_scope_hash"),
       displayNameHash: BarnardCrypto.sha256(Data(displayName.utf8)),
-      validFromUnixSeconds: 0,
+      validFromUnixSeconds: validFrom,
       validUntilUnixSeconds: 10_000,
       censusWindowSeconds: UInt32(try vectors.int("census_window_seconds"))
     )

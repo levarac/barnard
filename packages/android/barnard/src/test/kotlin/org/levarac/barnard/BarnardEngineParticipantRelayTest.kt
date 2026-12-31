@@ -105,7 +105,7 @@ class BarnardEngineParticipantRelayTest {
             address = peerAddress(peer),
             value = container,
             b004EventCodeHash = ByteArray(0),
-            currentEnin = vectorEnin,
+            receivedAtUnixSeconds = vectorEnin * 300,
         )
     }
 
@@ -259,7 +259,7 @@ class BarnardEngineParticipantRelayTest {
             address = peerAddress(1),
             value = payload,
             b004EventCodeHash = b004,
-            currentEnin = vectorEnin,
+            receivedAtUnixSeconds = vectorEnin * 300,
         )
         finishContention(h)
 

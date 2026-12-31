@@ -24,7 +24,7 @@ public class BarnardParticipantRelay(
     private val joinedEventProvider: BarnardRelayJoinedEventProvider,
     randomnessSeedMaterial: ByteArray,
 ) {
-    private data class Candidate(val digest: ByteArray, val envelope: ByteArray, var hop: Int, val eventId: ByteArray, val verifiedAt: Long, val validFrom: Long, val validThrough: Long, val expires: Long)
+    private data class Candidate(val digest: ByteArray, val envelope: ByteArray, var hop: Int, val eventId: ByteArray, val verifiedAt: Long, val validFrom: Long, val validThrough: Long, val expires: Long, val delegation: ULongRange?)
     private val electionKey = randomnessSeedMaterial.copyOf()
     private val candidates = linkedMapOf<String, Candidate>()
     private var selected: String? = null; private var pinUntil = 0L
@@ -32,7 +32,8 @@ public class BarnardParticipantRelay(
     private var overflowSeenAt: Long? = null
     private var activeUntil: Long? = null; private var contentionUntil: Long? = null; private var lastDecisionEpoch: Long? = null; private var stopped = false
 
-    private fun withinRelayWindow(c: Candidate, current: Long): Boolean = current in c.validFrom until c.expires
+    private fun withinRelayWindow(c: Candidate, current: Long): Boolean =
+        current in c.validFrom until c.expires && c.delegation?.contains(current.toULong()) != false
 
     public fun observe(container: ByteArray, peerHandle: ByteArray): BarnardRelayObservationResult {
         if (stopped || container.size !in 5..512 || container[0].toInt() != 3 || (container[1].toInt() and 255) > 2) return BarnardRelayObservationResult.REJECTED
@@ -53,7 +54,10 @@ public class BarnardParticipantRelay(
         val verified = verifier.verify(envelope.copyOf(), current) as? BarnardRelayVerification.RegistryVerified ?: return BarnardRelayObservationResult.REJECTED
         if (verified.validFromEnin !in ENIN_RANGE || verified.validThroughEnin !in ENIN_RANGE || verified.relayExpiresAtEnin !in ENIN_RANGE) return BarnardRelayObservationResult.REJECTED
         if (current < verified.validFromEnin || current >= verified.relayExpiresAtEnin || verified.relayExpiresAtEnin > verified.validThroughEnin || verified.relayExpiresAtEnin - verified.validFromEnin !in 0..12) return BarnardRelayObservationResult.REJECTED
-        candidates[key] = Candidate(digest, envelope, container[1].toInt() and 255, verified.eventId.copyOf(), clock.nowMilliseconds(), verified.validFromEnin, verified.validThroughEnin, verified.relayExpiresAtEnin)
+        val candidate = Candidate(digest, envelope, container[1].toInt() and 255, verified.eventId.copyOf(), clock.nowMilliseconds(), verified.validFromEnin, verified.validThroughEnin, verified.relayExpiresAtEnin,
+            BarnardB005EnvelopeV2.delegationWindow(container))
+        if (!withinRelayWindow(candidate, current)) return BarnardRelayObservationResult.REJECTED
+        candidates[key] = candidate
         selectIfNeeded(selected == null); if (selected == key && (container[1].toInt() and 255) > 0) retain(peerHandle, clock.nowMilliseconds())
         return BarnardRelayObservationResult.ACCEPTED
     }

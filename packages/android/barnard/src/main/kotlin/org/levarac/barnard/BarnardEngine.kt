@@ -1283,10 +1283,10 @@ public class BarnardEngine(private val appContext: Context) {
         address: String,
         value: ByteArray,
         b004EventCodeHash: ByteArray,
-        currentEnin: Long,
+        receivedAtUnixSeconds: Long,
     ) {
         if (value.isNotEmpty() && value[0].toInt() == BarnardB005EnvelopeV2.FORMAT_VERSION) {
-            processEventInfoEnvelopeV2(address, value, currentEnin)
+            processEventInfoEnvelopeV2(address, value, receivedAtUnixSeconds)
             return
         }
 
@@ -1309,7 +1309,10 @@ public class BarnardEngine(private val appContext: Context) {
         }
     }
 
-    private fun processEventInfoEnvelopeV2(address: String, container: ByteArray, currentEnin: Long) {
+    private fun processEventInfoEnvelopeV2(address: String, container: ByteArray, receivedAtUnixSeconds: Long) {
+        val currentEnin = BarnardB005EnvelopeV2.radioEnin(container, receivedAtUnixSeconds) {
+            currentEnin(receivedAtUnixSeconds * 1000).toLong()
+        }
         val verified = BarnardB005EnvelopeV2.verify(container, currentEnin)
         val receipt = verified?.let { BarnardB005EnvelopeV2Receipt.RadioSelfVerified(it) }
             ?: BarnardB005EnvelopeV2Receipt.Unverified
@@ -2105,7 +2108,7 @@ public class BarnardEngine(private val appContext: Context) {
                         address = address,
                         value = value,
                         b004EventCodeHash = peripheralReadValues[address]?.eventCodeHash ?: ByteArray(0),
-                        currentEnin = currentEnin().toLong(),
+                        receivedAtUnixSeconds = System.currentTimeMillis() / 1000,
                     )
                     finishConnection(gatt)
                 }
