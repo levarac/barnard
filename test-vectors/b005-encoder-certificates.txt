@@ -1,0 +1,11 @@
+# Gated envelope with the fields of b005-envelope-v2.txt vector 1.
+# name=certificate,nonce,validFromEnin,relayExpiresAtEnin (= validThroughEnin),result
+# v2 is v2_delegation_cert, valid on [5999990,6000010]. damaged flips its last bit.
+# Relay expiry is exclusive. The two accepted windows overlap by exactly one ENIN.
+one_byte=01,original,5999990,6000002,invalidCertificate
+damaged=damaged,original,5999990,6000002,invalidCertificate
+wrong_event=v2,zero,6000000,6000001,invalidCertificate
+before=v2,original,5999988,5999990,invalidCertificate
+after=v2,original,6000011,6000013,invalidCertificate
+first=v2,original,5999989,5999991,encoded
+last=v2,original,6000010,6000012,encoded

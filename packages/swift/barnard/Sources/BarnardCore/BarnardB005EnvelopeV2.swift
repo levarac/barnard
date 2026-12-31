@@ -125,6 +125,8 @@ public enum BarnardB005EncodeError: Error, Equatable {
   case displayNameNotNormalized
   /// The delegation certificate exceeds the 255 bytes its one-byte length field can express.
   case certLength
+  /// The delegation certificate cannot verify at any ENIN in the relay window.
+  case invalidCertificate
   /// The window relations `verify` enforces: `validFromEnin < relayExpiresAtEnin <=
   /// validThroughEnin`. An inverted or empty window is unsatisfiable there, so it is refused here.
   case validityWindow
@@ -456,6 +458,13 @@ public enum BarnardB005EnvelopeV2 {
     guard envelope.count + 65 == 165 + 33 * fields.authorityKeys.count + nameBytes.count + fields.delegationCert.count,
           envelope.count + 65 <= 508 else { return .failure(.envelopeLength) }
 
+    // Relay expiry is exclusive. At least one ENIN must be covered by the certificate.
+    if !fields.delegationCert.isEmpty,
+       verifiedDelegateKey(fields.delegationCert, eventId: eventId, keys: fields.authorityKeys,
+                           firstEnin: UInt64(fields.validFromEnin), lastEnin: UInt64(fields.relayExpiresAtEnin) - 1,
+                           recoverer: recoverer) == nil {
+      return .failure(.invalidCertificate)
+    }
     return .success(BarnardB005UnsignedEnvelope(toBeSigned: envelope, signatureDigest: BarnardCoreCrypto.sha256(signatureDomain + envelope)))
   }
 
@@ -537,17 +546,10 @@ public enum BarnardB005EnvelopeV2 {
     if certLength == 0 { expectedSigner = nil }
     else {
       let cert = Array(envelope[certStart..<signatureStart])
-      guard let parsed = parseCertificate(cert), parsed.eventId == eventId, parsed.roles == 1,
-            parsed.eninStart <= UInt64(now), UInt64(now) <= parsed.eninEnd,
-            recoverer.isValidCompressedKey(parsed.delegateKey) else { return nil }
-      let candidates = keys.filter { key in
-        Array(BarnardCoreCrypto.sha256(Array("levarac:cose-kid:v1\0".utf8) + key).prefix(8)) == parsed.kid
-      }
-      guard candidates.count == 1 else { return nil }
-      guard let sigStructure = buildSigStructure(protected: parsed.protected, payload: parsed.payload) else { return nil }
-      let certDigest = BarnardCoreCrypto.sha256(sigStructure)
-      guard signatureMatches(parsed.signature, digest: certDigest, key: candidates[0], recoverer: recoverer, hasRecoveryByte: false) else { return nil }
-      expectedSigner = parsed.delegateKey
+      guard let delegate = verifiedDelegateKey(cert, eventId: eventId, keys: keys,
+                                                firstEnin: UInt64(now), lastEnin: UInt64(now),
+                                                recoverer: recoverer) else { return nil }
+      expectedSigner = delegate
     }
     let tbs = Array(envelope[..<signatureStart]), signature = Array(envelope[signatureStart...])
     let digest = BarnardCoreCrypto.sha256(signatureDomain + tbs)
@@ -652,6 +654,23 @@ public enum BarnardB005EnvelopeV2 {
   public static func buildSigStructure(protected: [UInt8], payload: [UInt8]) -> [UInt8]? {
     guard let p = cborBytes(protected), let pl = cborBytes(payload) else { return nil }
     return [0x84, 0x6a] + Array("Signature1".utf8) + p + [0x40] + pl
+  }
+
+  private static func verifiedDelegateKey(
+    _ cert: [UInt8], eventId: [UInt8], keys: [[UInt8]], firstEnin: UInt64, lastEnin: UInt64,
+    recoverer: any BarnardB005PublicKeyRecovering
+  ) -> [UInt8]? {
+    guard let parsed = parseCertificate(cert), parsed.eventId == eventId, parsed.roles == 1,
+          parsed.eninStart <= lastEnin, firstEnin <= parsed.eninEnd,
+          recoverer.isValidCompressedKey(parsed.delegateKey) else { return nil }
+    let candidates = keys.filter { key in
+      Array(BarnardCoreCrypto.sha256(Array("levarac:cose-kid:v1\0".utf8) + key).prefix(8)) == parsed.kid
+    }
+    guard candidates.count == 1 else { return nil }
+    guard let sigStructure = buildSigStructure(protected: parsed.protected, payload: parsed.payload) else { return nil }
+    let certDigest = BarnardCoreCrypto.sha256(sigStructure)
+    guard signatureMatches(parsed.signature, digest: certDigest, key: candidates[0], recoverer: recoverer, hasRecoveryByte: false) else { return nil }
+    return parsed.delegateKey
   }
 
   private struct Cert { let protected: [UInt8]; let payload: [UInt8]; let signature: [UInt8]; let kid: [UInt8]; let eventId: [UInt8]; let delegateKey: [UInt8]; let roles: UInt64; let eninStart: UInt64; let eninEnd: UInt64 }

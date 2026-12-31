@@ -245,6 +245,31 @@ class BarnardB005EnvelopeV2Test {
         }
     }
 
+    @Test fun encoderDelegationCertificateVectors() {
+        val base = vectorOneFields()
+        val cases = parseVectors(File(findRepoRoot(), "test-vectors/b005-encoder-certificates.txt"))
+        assertEquals(7, cases.size)
+        for ((name, row) in cases) {
+            val (certificate, nonce, start, expiry, result) = row.split(",")
+            val cert = when (certificate) {
+                "01" -> byteArrayOf(1)
+                "damaged" -> hex(v("v2_delegation_cert")).also { it[it.lastIndex] = (it.last().toInt() xor 1).toByte() }
+                "v2" -> hex(v("v2_delegation_cert"))
+                else -> error("Unknown certificate in $name")
+            }
+            val fields = BarnardB005EnvelopeFields(
+                base.registrar, base.anchorOperator, if (nonce == "zero") ByteArray(32) else base.nonce,
+                base.authorityKeys, 1, base.eninSeconds, start.toLong(), expiry.toLong(), expiry.toLong(),
+                base.eventCodeHash, base.eventDisplayName, cert,
+            )
+            when (result) {
+                "encoded" -> assertNotNull(encoded(fields), name)
+                "invalidCertificate" -> assertEquals(BarnardB005EncodeError.INVALID_CERTIFICATE, refusal(fields), name)
+                else -> error("Unknown result in $name")
+            }
+        }
+    }
+
     @Test fun encoderRefusesUnverifiableDelegationCertificates() {
         val cert = hex(v("v2_delegation_cert"))
         val valid = vectorOneFields(cert = cert)
