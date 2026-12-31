@@ -402,8 +402,10 @@ public func barnard_core_classify_wallet_signature(
 /// acknowledgement_r32/s32 (32 each). Returns
 /// BarnardCoreWalletBindingVerification raw values: 0 invalid, 1 valid,
 /// 2 unsupported ERC-6492; -1 on invalid arguments.
-/// For 0, signing again with corrected inputs may help. For 2, explain that
-/// the wallet type is unsupported. Do not report failure or offer a retry.
+/// 0 also covers contract wallet signatures without the ERC-6492 suffix.
+/// Signing again cannot help those wallets. For 0 when you know the address
+/// is a contract, or for 2, tell the user this wallet type is unsupported.
+/// Do not report a verification failure or offer a retry in either case.
 @_cdecl("barnard_core_verify_wallet_binding")
 public func barnard_core_verify_wallet_binding(
   _ bindingTextUtf8: UnsafePointer<UInt8>?,

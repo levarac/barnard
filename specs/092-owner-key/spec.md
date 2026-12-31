@@ -437,8 +437,15 @@ recovery-ID, recovered-address, and acknowledgement checks occur during
 verification.
 
 For binding and unbinding, `valid` confirms only the supplied record.
-With `invalid`, verification failed and signing again with corrected inputs
-may help. With `smartWalletUnsupported`, Barnard recognized the ERC-6492
+An `invalid` result can also mean a contract wallet supplied a signature
+without the ERC-6492 suffix. For example, a deployed ERC-1271 wallet can
+return a 65-byte signature that passes the shape check but fails EOA
+verification. Signing again cannot help in that case. If the host knows
+the address is a contract, it should tell the user this wallet type is
+unsupported and avoid prompting for another signature. For an EOA, check
+the inputs before asking the user to sign again.
+
+With `smartWalletUnsupported`, Barnard recognized the ERC-6492
 suffix and did not evaluate the contract signature. Hosts MUST tell the user
 that this wallet type is currently unsupported and MUST NOT present a
 verification failure or offer a retry. Repeating the same check cannot
