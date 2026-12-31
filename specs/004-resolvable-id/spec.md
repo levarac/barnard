@@ -378,3 +378,4 @@ Every event, including a debug event, requires a timestamp. The Dart parser
 rejects incomplete records with a format error. The client forwards errors
 to the corresponding stream without buffering the record.
 Both `detection` and `rssi_update` require integer `rssi` and `enin`, including when either is zero.
+An absent or unknown event type is a format error and cannot produce a detection.

@@ -470,7 +470,7 @@ DateTime _eventTimestamp(Map<Object?, Object?> map) {
 /// Exposed for integration testing and host-app consumers that need to
 /// decode method-channel payloads outside of the default stream handler.
 BarnardEvent parseBarnardEvent(Map<Object?, Object?> map) {
-  final String? type = map["type"] as String?;
+  final Object? type = map["type"];
   final DateTime ts = _eventTimestamp(map);
   switch (type) {
     case "state":
@@ -519,7 +519,6 @@ BarnardEvent parseBarnardEvent(Map<Object?, Object?> map) {
         debugLocalName: map["debugLocalName"] as String?,
       );
     case "detection":
-    default:
       final TransportKind transport = TransportKind.values.firstWhere(
         (e) => e.name == (map["transport"] as String?),
         orElse: () => TransportKind.unknown,
@@ -570,6 +569,8 @@ BarnardEvent parseBarnardEvent(Map<Object?, Object?> map) {
         payloadRaw: payloadRaw,
         debugLocalName: debugLocalName,
       );
+    default:
+      throw const FormatException("Unknown or missing Barnard event type");
   }
 }
 

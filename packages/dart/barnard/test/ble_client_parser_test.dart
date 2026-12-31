@@ -113,6 +113,13 @@ void main() {
       "debugLocalName": null,
     };
 
+    test("unknown and missing types cannot become detections", () {
+      for (final type in ["future", null, 1]) {
+        final m = {...baseMap, "type": type};
+        expect(() => parseBarnardEvent(m), throwsFormatException);
+      }
+    });
+
     test("decodes hex fields into Uint8List", () {
       final BarnardEvent event = parseBarnardEvent(baseMap);
       expect(event, isA<DetectionEvent>());
