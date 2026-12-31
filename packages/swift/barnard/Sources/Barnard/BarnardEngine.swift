@@ -1004,10 +1004,6 @@ public final class BarnardEngine: NSObject {
   }
 
   public func startScan(allowDuplicates: Bool = true) {
-    if !isScanning {
-      eventInfoRetryBudget.clearAll()
-      eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(startedAt: Date().timeIntervalSince1970)
-    }
     self.allowDuplicates = allowDuplicates
     startScanInternal()
   }
@@ -1130,6 +1126,8 @@ public final class BarnardEngine: NSObject {
     }
     shouldStartScanWhenReady = false
     let options: [String: Any] = [CBCentralManagerScanOptionAllowDuplicatesKey: allowDuplicates]
+    eventInfoRetryBudget.clearAll()
+    eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(startedAt: Date().timeIntervalSince1970)
     manager.scanForPeripherals(withServices: [discoveryServiceUUID], options: options)
     isScanning = true
     emitState(reasonCode: "scan_start")

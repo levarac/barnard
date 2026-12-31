@@ -762,12 +762,6 @@ public class BarnardEngine(private val appContext: Context) {
     }
 
     public fun startScan(allowDuplicates: Boolean = true) {
-        if (!isScanning) {
-            synchronized(eventInfoStateLock) {
-                eventInfoRetryBudget.clearAll()
-                eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(System.currentTimeMillis())
-            }
-        }
         this.allowDuplicates = allowDuplicates
         startScanInternal()
     }
@@ -925,6 +919,10 @@ public class BarnardEngine(private val appContext: Context) {
             .setServiceUuid(ParcelUuid(serviceUuid))
             .build()
 
+        synchronized(eventInfoStateLock) {
+            eventInfoRetryBudget.clearAll()
+            eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(System.currentTimeMillis())
+        }
         s.startScan(listOf(filter), settings, cb)
         isScanning = true
 
