@@ -520,20 +520,22 @@ final class BarnardEngineParticipantRelayTests: XCTestCase {
     try XCTUnwrap(try vectors("b005-envelope-v2")[key], "missing vector \(key)")
   }
 
-  private func vectors(_ name: String) throws -> [String: String] {
-    var directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-    for _ in 0..<20 {
-      let candidate = directory.appendingPathComponent("test-vectors/\(name).txt")
-      if let text = try? String(contentsOf: candidate, encoding: .utf8) {
-        return Dictionary(uniqueKeysWithValues: text.split(separator: "\n").compactMap { line in
-          let s = line.trimmingCharacters(in: .whitespaces)
-          guard !s.isEmpty, !s.hasPrefix("#"), let i = s.firstIndex(of: "=") else { return nil }
-          return (String(s[..<i]), String(s[s.index(after: i)...]))
-        })
-      }
-      directory.deleteLastPathComponent()
+  func testMissingRelayVectorIsAReadError() {
+    XCTAssertThrowsError(try vectors("missing-relay-fixture")) { error in
+      XCTAssertEqual((error as NSError).domain, NSCocoaErrorDomain)
+      XCTAssertEqual((error as NSError).code, NSFileReadNoSuchFileError)
     }
-    throw XCTSkip("test-vectors/\(name).txt not found")
+  }
+
+  private func vectors(_ name: String) throws -> [String: String] {
+    let candidate = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../../test-vectors/\(name).txt").standardizedFileURL
+    let text = try String(contentsOf: candidate, encoding: .utf8)
+    return Dictionary(uniqueKeysWithValues: text.split(separator: "\n").compactMap { line in
+      let s = line.trimmingCharacters(in: .whitespaces)
+      guard !s.isEmpty, !s.hasPrefix("#"), let i = s.firstIndex(of: "=") else { return nil }
+      return (String(s[..<i]), String(s[s.index(after: i)...]))
+    })
   }
 
   func testRelayDecisionObservesCommittedServingState() throws {
