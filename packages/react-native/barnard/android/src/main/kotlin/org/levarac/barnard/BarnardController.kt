@@ -1278,6 +1278,14 @@ internal class BarnardController(
             }
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 emitError("connect_failed", "status=$status", recoverable = true)
+            }
+            if ((status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) &&
+                peripheralReadValues[gatt.device.address]?.waitingForDisplayId == true
+            ) {
+                completeGattExchange(gatt, releaseNow = true)
+                return
+            }
+            if (status != BluetoothGatt.GATT_SUCCESS) {
                 val address = gatt.device?.address ?: ""
                 markGattResolutionFailed(
                     address = address,

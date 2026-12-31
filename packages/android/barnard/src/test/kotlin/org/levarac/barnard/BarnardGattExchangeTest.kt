@@ -506,6 +506,39 @@ internal class BarnardGattExchangeTest {
     }
 
     @Test
+    fun disconnectDuringDisplayIdReadKeepsDetection() {
+        checkDisplayIdDisconnect(BluetoothGatt.GATT_SUCCESS)
+    }
+
+    @Test
+    fun failedConnectionDuringDisplayIdReadKeepsDetection() {
+        checkDisplayIdDisconnect(BluetoothGatt.GATT_FAILURE)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun checkDisplayIdDisconnect(status: Int) {
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        val pending = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        values.getDeclaredField("rpid").apply { isAccessible = true }.set(pending, ByteArray(17).apply { this[0] = 1 })
+        values.getDeclaredField("waitingForDisplayId").apply { isAccessible = true }.setBoolean(pending, true)
+        reads[device.address] = pending
+        field("activeGatt").set(controller, gatt)
+        val detections = mutableListOf<BarnardDetectionEvent>()
+        controller.onEvent = { if (it is BarnardEvent.Detection) detections.add(it.detection) }
+        callback.onConnectionStateChange(gatt, status, BluetoothProfile.STATE_DISCONNECTED)
+        val late = characteristic("displayIdCharUuid").apply { setValue(ByteArray(4)) }
+        callback.onCharacteristicRead(gatt, late, BluetoothGatt.GATT_SUCCESS)
+
+        assertNull(field("activeGatt").get(controller))
+        assertTrue(shadow.isClosed)
+        assertTrue(reads.isEmpty())
+        assertTrue((field("knownPeers").get(controller) as Map<*, *>).containsKey(device.address))
+        assertNull(detections.single().detectedDisplayId)
+        assertNull((field("resolutionBackoffUntilMs").get(controller) as Map<*, *>)[device.address])
+    }
+
+    @Test
     @Suppress("UNCHECKED_CAST")
     fun displayIdTimeoutKeepsDetectionAndFreesSlotAtOriginalDeadline() {
         val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>

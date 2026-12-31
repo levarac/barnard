@@ -192,6 +192,54 @@ final class BarnardEngineGattTests: XCTestCase {
     engine.stopScan()
   }
 
+  func testDisconnectDuringDisplayIdReadReportsRpidOnce() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.startScanInternal(state: .poweredOn) {}
+    defer { engine.stopScan() }
+    let peer = UUID()
+    let now = Date()
+    var detections: [BarnardDetectionEvent] = []
+    engine.onEvent = { if case .detection(let event) = $0 { detections.append(event) } }
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+    engine.recordGattRpid(peer, value: Data(repeating: 1, count: 17), at: now)
+    engine.endGattAttempt(peer)
+    XCTAssertFalse(engine.recordGattDisplayId(peer, value: Data(repeating: 1, count: 4)))
+    engine.endGattAttempt(peer)
+    XCTAssertEqual(detections.count, 1)
+    let detection = try XCTUnwrap(detections.first)
+    XCTAssertEqual(detection.timestamp, now)
+    XCTAssertNil(detection.detectedDisplayId)
+    XCTAssertFalse(engine.isResolutionBackedOff(peer, now: now))
+    XCTAssertNil(engine.peripheralReadValues[peer])
+  }
+
+  func testLateDisplayIdCannotResolveTheSameRpidAgain() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = UUID()
+    let now = Date()
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: now))
+    engine.recordGattRpid(peer, value: Data(repeating: 1, count: 17), at: now)
+    XCTAssertTrue(engine.recordGattDisplayId(peer, value: nil))
+    XCTAssertFalse(engine.recordGattDisplayId(peer, value: Data(repeating: 1, count: 4)))
+    XCTAssertNil(engine.peripheralReadValues[peer]?.detectedDisplayId)
+  }
+
+  func testStopAndLeaveDiscardPendingDisplayIdReads() {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    engine.joinEvent("fake-event")
+    engine.startScanInternal(state: .poweredOn) {}
+    var detections = 0
+    engine.onEvent = { if case .detection = $0 { detections += 1 } }
+    for reset in [engine.leaveEvent, engine.stopScan] {
+      let peer = UUID()
+      XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: Date()))
+      engine.recordGattRpid(peer, value: Data(repeating: 1, count: 17), at: Date())
+      reset()
+      engine.endGattAttempt(peer)
+      XCTAssertEqual(detections, 0)
+    }
+  }
+
   func testDisconnectBacksOffOnlyWithPendingRead() {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     let peer = UUID()
@@ -373,6 +421,13 @@ final class BarnardEngineGattTests: XCTestCase {
     XCTAssertTrue(events.isEmpty)
     XCTAssertTrue(engine.isResolutionBackedOff(id, now: now.addingTimeInterval(299)))
     XCTAssertFalse(engine.isResolutionBackedOff(id, now: Date().addingTimeInterval(301)))
+    let supported = BarnardEngine.PeripheralGattValues(rpid: Data(repeating: 1, count: 17))
+    XCTAssertTrue(engine.resolveGattRpid(id, values: supported))
+    engine.emitRssiUpdate(peripheralId: id, rssi: -60, timestamp: now)
+    XCTAssertEqual(events.count, 2)
+    guard case .detection = events.first, case .rssiUpdate = events.last else {
+      return XCTFail()
+    }
   }
 
   func testDisplayIdTimeoutEmitsOnceAtB002TimeAndEventInfoTimeoutDoesNotRepeatIt() throws {

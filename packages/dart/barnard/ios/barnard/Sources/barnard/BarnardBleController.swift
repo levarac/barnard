@@ -961,7 +961,7 @@ final class BarnardBleController: NSObject {
     peripheralReadValues.removeValue(forKey: id)
     b004ReadRetries.removeValue(forKey: id)
     lastDiscoveryNameById.removeValue(forKey: id)
-    centralManager?.cancelPeripheralConnection(peripheral)
+    if peripheral.state != .disconnected { centralManager?.cancelPeripheralConnection(peripheral) }
   }
 
   private func retryAfterRpidBoundaryCrossing(_ peripheral: CBPeripheral) {
@@ -1270,7 +1270,9 @@ extension BarnardBleController: CBCentralManagerDelegate {
     cancelConnectWatchdog()
     let id = peripheral.identifier
     // finishConnection clears the read state before an intentional disconnect.
-    if peripheralReadValues[id] != nil {
+    if peripheralReadValues[id]?.rpid != nil {
+      completeGattExchange(for: peripheral)
+    } else if peripheralReadValues[id] != nil {
       markGattResolutionFailed(id, reason: "disconnected", recoverable: true)
     }
     b004ReadRetries.removeValue(forKey: id)
@@ -1326,6 +1328,8 @@ extension BarnardBleController: CBPeripheralDelegate {
 
   func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
     let id = peripheral.identifier
+    guard activePeripheral === peripheral, peripheralReadValues[id] != nil else { return }
+    if characteristic.uuid == displayIdCharacteristicUUID, peripheralReadValues[id]?.rpid == nil { return }
 
     // Distinguish B003 read failure (still emit detection with null) from
     // B002 read failure (drop the detection — no RPID, nothing to emit).

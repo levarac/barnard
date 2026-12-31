@@ -1553,6 +1553,19 @@ public final class BarnardEngine: NSObject {
     peripheral.readValue(for: rpidCh)
   }
 
+  func recordGattRpid(_ id: UUID, value: Data, at completedAt: Date) {
+    peripheralReadValues[id]?.rpid = value
+    peripheralReadValues[id]?.rpidReadCompletedAt = completedAt
+    peripheralReadValues[id]?.waitingForDisplayId = true
+  }
+
+  func recordGattDisplayId(_ id: UUID, value: Data?) -> Bool {
+    guard peripheralReadValues[id]?.waitingForDisplayId == true else { return false }
+    peripheralReadValues[id]?.waitingForDisplayId = false
+    peripheralReadValues[id]?.detectedDisplayId = value?.count == 4 ? value : nil
+    return true
+  }
+
   private func readDisplayIdCharacteristic(for peripheral: CBPeripheral) {
     let id = peripheral.identifier
     guard let charMap = peripheralCharacteristics[id],
@@ -1565,7 +1578,6 @@ public final class BarnardEngine: NSObject {
       completeGattExchange(for: peripheral)
       return
     }
-    peripheralReadValues[id]?.waitingForDisplayId = true
     peripheral.readValue(for: displayIdCh)
   }
 
@@ -1676,8 +1688,14 @@ public final class BarnardEngine: NSObject {
   }
 
   func endGattAttempt(_ id: UUID, now: Date = Date()) {
-    if let values = peripheralReadValues[id], !values.waitingForEventInfo,
-       !isResolutionBackedOff(id, now: now) {
+    guard let values = peripheralReadValues[id] else { return }
+    if values.waitingForDisplayId {
+      if !resolveGattRpid(id, values: values, timedOut: true),
+         let peripheral = activePeripheral, peripheral.identifier == id {
+        lastConnectAttemptAt.removeValue(forKey: id)
+        pendingBoundaryRetryPeripherals[id] = peripheral
+      }
+    } else if !values.waitingForEventInfo, !isResolutionBackedOff(id, now: now) {
       markGattResolutionFailed(id, reason: "disconnected", recoverable: true)
     }
     clearGattAttempt(id, now: now)
@@ -2247,11 +2265,11 @@ extension BarnardEngine: CBPeripheralDelegate {
         return
       }
       if characteristic.uuid == displayIdCharacteristicUUID {
+        guard recordGattDisplayId(id, value: nil) else { return }
         emitDebug(level: "warn", name: "gatt_b003_read_failed", data: [
           "id": id.uuidString,
           "error": error.localizedDescription,
         ])
-        peripheralReadValues[id]?.detectedDisplayId = nil
         completeGattExchange(for: peripheral)
         return
       }
@@ -2316,8 +2334,7 @@ extension BarnardEngine: CBPeripheralDelegate {
       }
 
     case rpidCharacteristicUUID:
-      peripheralReadValues[id]?.rpid = value
-      peripheralReadValues[id]?.rpidReadCompletedAt = Date()
+      recordGattRpid(id, value: value, at: Date())
       emitDebug(level: "trace", name: "gatt_read_rpid", data: [
         "id": id.uuidString,
         "bytes": value.count,
@@ -2325,8 +2342,8 @@ extension BarnardEngine: CBPeripheralDelegate {
       readDisplayIdCharacteristic(for: peripheral)
 
     case displayIdCharacteristicUUID:
+      guard recordGattDisplayId(id, value: value) else { return }
       if value.count == 4 {
-        peripheralReadValues[id]?.detectedDisplayId = value
         emitDebug(level: "trace", name: "gatt_read_display_id", data: [
           "id": id.uuidString,
           "displayId": value.hexString,
@@ -2336,7 +2353,6 @@ extension BarnardEngine: CBPeripheralDelegate {
           "id": id.uuidString,
           "length": value.count,
         ])
-        peripheralReadValues[id]?.detectedDisplayId = nil
       }
       completeGattExchange(for: peripheral)
 

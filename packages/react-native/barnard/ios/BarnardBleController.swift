@@ -880,7 +880,7 @@ final class BarnardBleController: NSObject {
     peripheralReadValues.removeValue(forKey: id)
     b004ReadRetries.removeValue(forKey: id)
     lastDiscoveryNameById.removeValue(forKey: id)
-    centralManager?.cancelPeripheralConnection(peripheral)
+    if peripheral.state != .disconnected { centralManager?.cancelPeripheralConnection(peripheral) }
   }
 
   private func characteristicName(_ uuid: CBUUID) -> String {
@@ -1165,7 +1165,9 @@ extension BarnardBleController: CBCentralManagerDelegate {
     cancelConnectWatchdog()
     let id = peripheral.identifier
     // finishConnection removes the read state before an intentional disconnect.
-    if peripheralReadValues[id] != nil {
+    if peripheralReadValues[id]?.rpid != nil {
+      completeGattExchange(for: peripheral)
+    } else if peripheralReadValues[id] != nil {
       markGattResolutionFailed(id, reason: "disconnected", recoverable: true)
     }
     peripheralCharacteristics.removeValue(forKey: id)
@@ -1224,6 +1226,8 @@ extension BarnardBleController: CBPeripheralDelegate {
 
   func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
     let id = peripheral.identifier
+    guard activePeripheral === peripheral, peripheralReadValues[id] != nil else { return }
+    if characteristic.uuid == displayIdCharacteristicUUID, peripheralReadValues[id]?.rpid == nil { return }
 
     // v2: B003 failure keeps detection flow alive (null detectedDisplayId).
     // B002/B004 failure drops the detection.
