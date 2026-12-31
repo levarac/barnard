@@ -359,7 +359,7 @@ class MockBarnard implements BarnardClient {
       _rssiBuffer.add(
         RssiSample(
           timestamp: now,
-          rpid: rpidPayload,
+          rpid: rpidPayload.asUnmodifiableView(),
           rssi: rssi,
           transport: peer.transport,
         ),
@@ -426,13 +426,13 @@ class MockBarnard implements BarnardClient {
       timestamp: now,
       transport: peer.transport,
       formatVersion: 1,
-      rpid: rpidPayload,
+      rpid: Uint8List.fromList(rpidPayload),
       reporterRpid: reporterRpid,
       detectedDisplayId: detectedDisplayId,
       rssi: rssi,
       enin: enin,
       rssiSummary: summary,
-      payloadRaw: rpidPayload,
+      payloadRaw: Uint8List.fromList(rpidPayload),
       debugLocalName: null,
     );
 

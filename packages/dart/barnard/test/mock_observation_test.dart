@@ -27,4 +27,24 @@ void main() {
       await mock.dispose();
     }
   });
+
+  testWidgets("event bytes cannot mutate stored RSSI samples", (tester) async {
+    final mock = MockBarnard(
+      simulatedPeerCount: 1,
+      tickMs: 50,
+      config: const BarnardConfig(rssi: RssiConfig(bufferMaxSamples: 1)),
+    );
+    try {
+      final next = mock.events.firstWhere((e) => e is DetectionEvent);
+      await mock.startScan();
+      await tester.pump(const Duration(milliseconds: 50));
+      final event = await next as DetectionEvent;
+      event.rpid.first = 99;
+      expect(event.payloadRaw!.first, 1);
+      event.payloadRaw!.first = 88;
+      expect(mock.getRssiSamples().single.rpid.first, 1);
+    } finally {
+      await mock.dispose();
+    }
+  });
 }
