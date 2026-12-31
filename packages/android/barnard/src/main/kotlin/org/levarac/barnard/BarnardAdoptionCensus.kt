@@ -591,6 +591,7 @@ public class BarnardVerifiedCensusCandidate private constructor(
     public val windowIndex: ULong,
     public val qualifiedVoterCount: UShort,
     public val eligibleVoterCount: UShort,
+    internal val validUntilUnixSeconds: ULong,
     public val observedAtUnixSeconds: ULong,
     public val registryVerification: BarnardRegistryVerification,
 ) {
@@ -638,6 +639,7 @@ public class BarnardVerifiedCensusCandidate private constructor(
                 windowIndex = census.unsignedBody.windowIndex,
                 qualifiedVoterCount = census.unsignedBody.qualifiedVoterCount,
                 eligibleVoterCount = census.unsignedBody.eligibleVoterCount,
+                validUntilUnixSeconds = credential.unsignedBody.validUntilUnixSeconds,
                 observedAtUnixSeconds = observedAtUnixSeconds,
                 registryVerification = BarnardRegistryVerification.VERIFIED,
             )
@@ -717,7 +719,11 @@ public object BarnardAdoptionDecision {
         if (candidates.any { it.windowIndex != expectedWindow }) {
             return BarnardAdoptionDecisionResult.RequiresChooser(BarnardAdoptionFallbackReason.WRONG_CENSUS_WINDOW)
         }
-        if (candidates.any { nowUnixSeconds < it.observedAtUnixSeconds || nowUnixSeconds - it.observedAtUnixSeconds > domainPolicy.maximumCandidateAgeSeconds }) {
+        if (candidates.any {
+                nowUnixSeconds < it.observedAtUnixSeconds || nowUnixSeconds >= it.validUntilUnixSeconds ||
+                    nowUnixSeconds - it.observedAtUnixSeconds > domainPolicy.maximumCandidateAgeSeconds
+            }
+        ) {
             return BarnardAdoptionDecisionResult.RequiresChooser(BarnardAdoptionFallbackReason.STALE_CANDIDATE)
         }
         val unique = mutableMapOf<BarnardCensusTuple, BarnardVerifiedCensusCandidate>()

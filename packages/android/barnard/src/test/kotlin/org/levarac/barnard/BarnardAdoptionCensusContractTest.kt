@@ -936,6 +936,26 @@ class BarnardAdoptionCensusContractTest {
         }
     }
 
+    @Test
+    fun decisionChecksCredentialExpiryWithinWindow() {
+        val vectors = AdoptionCensusVectors.load()
+        val policy = domainPolicy(vectors)
+        val observed = vectors.ulong("expiry_observed_at")
+        val expiry = vectors.ulong("expiry_valid_until")
+        val input = candidateInput(vectors, 4u, 7u, observed.toUInt(), credentialAuthorityKey = 1, validUntil = expiry)
+        val winner = BarnardVerifiedCensusCandidate.decodeAndBind(input.b005Bytes, input.registryDefinition, observed)
+        assertEquals(
+            BarnardAdoptionDecisionResult.AutoAdopt(winner.credentialId),
+            BarnardAdoptionDecision.evaluate(listOf(winner), policy, expiry - 1uL),
+        )
+        for (now in listOf(expiry, vectors.ulong("expiry_evaluated_at"))) {
+            assertEquals(
+                BarnardAdoptionDecisionResult.RequiresChooser(BarnardAdoptionFallbackReason.STALE_CANDIDATE),
+                BarnardAdoptionDecision.evaluate(listOf(winner), policy, now),
+            )
+        }
+    }
+
     private fun domainPolicy(
         vectors: AdoptionCensusVectors,
         authorityPublicKey: ByteArray? = null,
@@ -998,6 +1018,7 @@ class BarnardAdoptionCensusContractTest {
         censusAuthorityKey: Int = 2,
         windowIndex: ULong? = null,
         effectiveWindow: ULong? = null,
+        validUntil: ULong = 10_000uL,
         displayName: String = vectors.string("display_name"),
     ): BoundCandidateInput {
         val credentialAuthority = authorityKey(vectors, credentialAuthorityKey)
@@ -1008,7 +1029,7 @@ class BarnardAdoptionCensusContractTest {
             b004AdoptionScopeHash = vectors.bytes("b004_adoption_scope_hash"),
             displayNameHash = sha256(displayName.toByteArray(Charsets.UTF_8)),
             validFromUnixSeconds = 0uL,
-            validUntilUnixSeconds = 10_000uL,
+            validUntilUnixSeconds = validUntil,
             censusWindowSeconds = vectors.int("census_window_seconds").toUInt(),
         )
         val credential = BarnardAdoptionCredential.decode(
