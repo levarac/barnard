@@ -17,8 +17,25 @@ func fail(_ message: String) -> Never {
 let arguments = CommandLine.arguments
 if arguments.count == 2 && arguments[1] == "--signed-envelope-stdin" {
   func runDriver() -> Int32 {
-    var frame = Array(FileHandle.standardInput.readDataToEndOfFile())
+    var frame = [UInt8]()
     defer { VenueEnvelopeProducerDriver.zeroize(&frame) }
+    // Read the length first, then at most one byte beyond the declared frame.
+    var limit = 4
+    do {
+      while frame.count < limit {
+        guard let chunk = try FileHandle.standardInput.read(upToCount: limit - frame.count),
+          !chunk.isEmpty else { break }
+        frame.append(contentsOf: chunk)
+        if frame.count == 4 {
+          let length = frame.reduce(0) { ($0 << 8) | Int($1) }
+          if length > VenueEnvelopeProducerDriver.maxDescriptorBytes { break }
+          limit = 4 + length + 32 + 1
+        }
+      }
+    } catch {
+      FileHandle.standardError.write(Data("refused: input read failed\n".utf8))
+      return 1
+    }
     switch VenueEnvelopeProducerDriver.produceSignedEnvelope(from: frame) {
     case .failure(let error):
       FileHandle.standardError.write(Data(("refused: \(error)\n").utf8))

@@ -37,6 +37,30 @@ private enum Fixture {
 
 final class VenueEnvelopeProducerTests: XCTestCase {
 
+  func testDriverRejectsOversizeAndTrailingDataBeforeEOF() throws {
+    let products = Bundle(for: VenueEnvelopeProducerTests.self).bundleURL.deletingLastPathComponent()
+    for (bytes, reason) in [(Data([0, 0, 64, 1]), "descriptor exceeds"),
+                            (Data(repeating: 0, count: 37), "trailing bytes")] {
+      let process = Process()
+      process.executableURL = products.appendingPathComponent("VenueEnvelopeProducer")
+      process.arguments = ["--signed-envelope-stdin"]
+      let input = Pipe()
+      let errors = Pipe()
+      process.standardInput = input
+      process.standardError = errors
+      let done = expectation(description: reason)
+      process.terminationHandler = { _ in done.fulfill() }
+      try process.run()
+      try input.fileHandleForWriting.write(contentsOf: bytes)
+      wait(for: [done], timeout: 5)
+      try input.fileHandleForWriting.close()
+      process.waitUntilExit()
+      XCTAssertEqual(process.terminationStatus, 1)
+      let message = errors.fileHandleForReading.readDataToEndOfFile()
+      XCTAssertTrue(String(decoding: message, as: UTF8.self).contains(reason))
+    }
+  }
+
   func testDriverProducesRawSignedEnvelopeAndNotBLEContainer() throws {
     let descriptor = try JSONEncoder().encode(Fixture.descriptor())
     let frame = Fixture.frame(descriptor: descriptor)
