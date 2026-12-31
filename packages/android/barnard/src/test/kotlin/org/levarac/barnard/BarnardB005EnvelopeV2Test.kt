@@ -484,6 +484,12 @@ class BarnardB005EnvelopeV2Test {
         )
         assertEquals(BarnardRegistryAgreement.Mismatched(setOf(BarnardRegistryMismatchField.VALIDITY_WINDOW)), BarnardB005EnvelopeV2.registryAgreement(misaligned, registryDefinition), "misaligned window must not agree")
 
+        // Only the start is misaligned. Truncating 3001 / 300 would admit ENIN 10.
+        assertEquals(
+            BarnardRegistryAgreement.Mismatched(setOf(BarnardRegistryMismatchField.VALIDITY_WINDOW)),
+            BarnardB005EnvelopeV2.registryAgreement(misaligned, registryDefinition.copy(validUntilUnixSeconds = 3599)),
+        )
+
         // Aligned: registry inclusive seconds [3000, 3599] covers exactly ENIN 10 ([3000, 3299])
         // and ENIN 11 ([3300, 3599]), i.e. the inclusive ENIN range [10, 11] -- accepted.
         // expectedFrom = ceilDiv(3000, 300) = 10. expectedThrough = floorDiv(3599 + 1, 300) - 1 =
