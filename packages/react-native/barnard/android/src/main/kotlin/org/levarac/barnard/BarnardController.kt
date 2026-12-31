@@ -93,9 +93,9 @@ internal class BarnardController(
 
     // MARK: - State
 
-    private var isScanning: Boolean = false
+    @Volatile private var isScanning: Boolean = false
     private var isAdvertising: Boolean = false
-    private var allowDuplicates: Boolean = true
+    @Volatile private var allowDuplicates: Boolean = true
     private var formatVersion: Int = 1
     private var debugOriginalName: String? = null
     private val unavailableRssi: Int = 127
@@ -130,7 +130,7 @@ internal class BarnardController(
     private val resolutionBackoffUntilMs: MutableMap<String, Long> = mutableMapOf()
     private val boundaryRetryOverrides = mutableSetOf<String>()
     private val usedBoundaryRetryOverrides = mutableSetOf<String>()
-    private val retryToken = Any()
+    private var retryToken = Any()
     private val pendingBoundaryRetryDevices: MutableMap<String, BluetoothDevice> = mutableMapOf()
     private val boundaryRetryBudget = BarnardV2Policy.BoundaryRetryBudget()
     @Volatile private var activeGatt: BluetoothGatt? = null
@@ -386,11 +386,16 @@ internal class BarnardController(
             emitError("scan_failed", "BluetoothLeScanner is null", recoverable = true)
             return
         }
-        if (isScanning) return
+        val cb = createScanCallback()
+        val previous = synchronized(gattCallback) {
+            if (isScanning) return
+            isScanning = true
+            scanCallback.also { scanCallback = cb }
+        }
 
-        scanCallback?.let { cb ->
+        previous?.let { old ->
             try {
-                scanner.stopScan(cb)
+                scanner.stopScan(old)
             } catch (e: Exception) {
                 Log.w(TAG, "stopScan before start failed: ${e.message}")
             }
@@ -401,30 +406,39 @@ internal class BarnardController(
             .setReportDelay(0)
             .build()
 
-        val cb = createScanCallback()
-        scanCallback = cb
-
         val filter = ScanFilter.Builder()
             .setServiceUuid(ParcelUuid(serviceUuid))
             .build()
 
-        scanner.startScan(listOf(filter), settings, cb)
-        isScanning = true
+        try {
+            scanner.startScan(listOf(filter), settings, cb)
+        } catch (e: Exception) {
+            synchronized(gattCallback) {
+                if (scanCallback === cb) isScanning = false
+            }
+            throw e
+        }
+        if (synchronized(gattCallback) { scanCallback !== cb || !isScanning }) {
+            scanner.stopScan(cb)
+            return
+        }
         scanner.flushPendingScanResults(cb)
         emitState("scan_start")
         emitDebug("info", "scan_start", mapOf("allowDuplicates" to allowDuplicates))
     }
 
     private fun stopScanInternal() {
-        if (!isScanning) return
-        scanCallback?.let { cb ->
-            if (hasScanPermission()) {
-                adapter?.bluetoothLeScanner?.stopScan(cb)
-            }
+        val cb = synchronized(gattCallback) {
+            if (!isScanning) return
+            isScanning = false
+            val previous = scanCallback
+            scanCallback = null
+            resetPeerDiscoveryState("scan_stop")
+            previous
         }
-        scanCallback = null
-        isScanning = false
-        resetPeerDiscoveryState("scan_stop")
+        if (cb != null && hasScanPermission()) {
+            adapter?.bluetoothLeScanner?.stopScan(cb)
+        }
 
         emitState("scan_stop")
         emitDebug("info", "scan_stop", null)
@@ -433,6 +447,7 @@ internal class BarnardController(
     private fun resetPeerDiscoveryState(reason: String): Unit = synchronized(gattCallback) {
         cancelConnectWatchdog()
         mainHandler.removeCallbacksAndMessages(retryToken)
+        retryToken = Any()
         connectQueue.clear()
         pendingConnect = null
         activeGatt?.close()
@@ -952,8 +967,8 @@ internal class BarnardController(
 
     private fun createScanCallback(): ScanCallback {
         return object : ScanCallback() {
-            override fun onScanFailed(errorCode: Int) {
-                if (scanCallback !== this) return
+            override fun onScanFailed(errorCode: Int): Unit = synchronized(gattCallback) {
+                if (scanCallback !== this || !isScanning) return
                 Log.e(TAG, "onScanFailed: errorCode=$errorCode")
                 emitError("scan_failed", "errorCode=$errorCode", recoverable = true)
                 isScanning = false
@@ -962,16 +977,17 @@ internal class BarnardController(
             }
 
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                handleScanResult(result)
+                handleScanResult(this, result)
             }
 
             override fun onBatchScanResults(results: MutableList<ScanResult>) {
-                for (r in results) handleScanResult(r)
+                for (r in results) handleScanResult(this, r)
             }
         }
     }
 
-    private fun handleScanResult(result: ScanResult): Unit = synchronized(gattCallback) {
+    private fun handleScanResult(source: ScanCallback, result: ScanResult): Unit = synchronized(gattCallback) {
+        if (scanCallback !== source || !isScanning) return
         val device = result.device ?: return
         val address = device.address ?: return
         if (!isBarnardScanResult(result)) {
@@ -1060,23 +1076,33 @@ internal class BarnardController(
     // MARK: - Connection Queue
 
     private fun enqueueConnect(device: BluetoothDevice) {
-        synchronized(gattCallback) {
-            val address = device.address ?: return
-            val nowMs = System.currentTimeMillis()
-            if (isResolutionBackedOff(address, nowMs) && !boundaryRetryOverrides.remove(address)) {
-                emitResolutionBackoff(address, nowMs)
-                return
-            }
-            if (connectQueue.any { it.address == address }) return
-            if (activeGatt?.device?.address == address || pendingConnect?.device?.address == address) return
+        if (synchronized(gattCallback) { queueConnectLocked(device) }) pumpConnectQueue()
+    }
 
-            if (connectQueue.size >= maxConnectQueue) {
-                emitDebug("warn", "connect_queue_full", mapOf("max" to maxConnectQueue))
-                return
-            }
-            connectQueue.add(device)
+    // A reset cannot cancel an already dispatched Handler task.
+    private fun enqueueRetry(token: Any, device: BluetoothDevice) {
+        val queued = synchronized(gattCallback) {
+            token === retryToken && isScanning && queueConnectLocked(device)
         }
-        pumpConnectQueue()
+        if (queued) pumpConnectQueue()
+    }
+
+    private fun queueConnectLocked(device: BluetoothDevice): Boolean {
+        val address = device.address ?: return false
+        val nowMs = System.currentTimeMillis()
+        if (isResolutionBackedOff(address, nowMs) && !boundaryRetryOverrides.remove(address)) {
+            emitResolutionBackoff(address, nowMs)
+            return false
+        }
+        if (connectQueue.any { it.address == address }) return false
+        if (activeGatt?.device?.address == address || pendingConnect?.device?.address == address) return false
+
+        if (connectQueue.size >= maxConnectQueue) {
+            emitDebug("warn", "connect_queue_full", mapOf("max" to maxConnectQueue))
+            return false
+        }
+        connectQueue.add(device)
+        return true
     }
 
     private fun claimConnection(): PendingConnection? = synchronized(gattCallback) {
@@ -1239,9 +1265,10 @@ internal class BarnardController(
 
     private fun schedulePendingBoundaryRetry(address: String) {
         val device = pendingBoundaryRetryDevices.remove(address) ?: return
+        val token = retryToken
         mainHandler.postAtTime(
-            { if (isScanning) enqueueConnect(device) },
-            retryToken,
+            { enqueueRetry(token, device) },
+            token,
             android.os.SystemClock.uptimeMillis() + BarnardCrypto.rpidBoundaryRetryDelayMs
         )
     }

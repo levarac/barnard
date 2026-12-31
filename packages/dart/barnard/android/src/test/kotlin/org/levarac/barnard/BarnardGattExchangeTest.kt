@@ -301,6 +301,25 @@ internal class BarnardGattExchangeTest {
         assertTrue((field("connectQueue").get(controller) as Collection<*>).isEmpty())
     }
 
+    @Test
+    fun scanFailureChecksOwnershipBeforeResettingPeers() {
+        val factory = controller.javaClass.getDeclaredMethod("createScanCallback").apply { isAccessible = true }
+        val old = factory.invoke(controller) as ScanCallback
+        val replacement = factory.invoke(controller) as ScanCallback
+        field("scanCallback").set(controller, old)
+        field("isScanning").setBoolean(controller, true)
+
+        whileBlockedBy(callback, { old.onScanFailed(ScanCallback.SCAN_FAILED_INTERNAL_ERROR) }) {
+            assertTrue(field("isScanning").getBoolean(controller))
+            field("scanCallback").set(controller, replacement)
+            field("activeGatt").set(controller, gatt)
+        }
+
+        assertTrue(field("isScanning").getBoolean(controller))
+        assertSame(gatt, field("activeGatt").get(controller))
+        assertTrue(!shadow.isClosed)
+    }
+
     private fun whileBlockedBy(monitor: Any, operation: () -> Unit, check: () -> Unit) {
         val started = CountDownLatch(1)
         val task = FutureTask<Unit> {

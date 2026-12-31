@@ -131,9 +131,9 @@ public class BarnardEngine(private val appContext: Context) {
 
     // MARK: - State
 
-    private var isScanning: Boolean = false
+    @Volatile private var isScanning: Boolean = false
     private var isAdvertising: Boolean = false
-    private var allowDuplicates: Boolean = true
+    @Volatile private var allowDuplicates: Boolean = true
     private var formatVersion: Int = 1
     private var debugOriginalName: String? = null
     private val unavailableRssi: Int = 127
@@ -245,7 +245,7 @@ public class BarnardEngine(private val appContext: Context) {
     private val resolutionBackoffUntilMs: MutableMap<String, Long> = mutableMapOf()
     private val boundaryRetryOverrides = mutableSetOf<String>()
     private val usedBoundaryRetryOverrides = mutableSetOf<String>()
-    private val retryToken = Any()
+    private var retryToken = Any()
     private val pendingBoundaryRetryDevices: MutableMap<String, BluetoothDevice> = mutableMapOf()
     private val boundaryRetryBudget = BarnardV2Policy.BoundaryRetryBudget()
     @Volatile private var activeGatt: BluetoothGatt? = null
@@ -965,11 +965,21 @@ public class BarnardEngine(private val appContext: Context) {
             emitError("scan_failed", "BluetoothLeScanner is null", recoverable = true)
             return
         }
-        if (isScanning) return
+        val cb = createScanCallback()
+        val previous = synchronized(gattCallback) {
+            if (isScanning) return
+            isScanning = true
+            synchronized(eventInfoStateLock) {
+                val now = System.currentTimeMillis()
+                eventInfoRetryBudget.reset(now)
+                eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(now)
+            }
+            scanCallback.also { scanCallback = cb }
+        }
 
-        scanCallback?.let { cb ->
+        previous?.let { old ->
             try {
-                s.stopScan(cb)
+                s.stopScan(old)
             } catch (e: Exception) {
                 Log.w(TAG, "stopScan before start failed: ${e.message}")
             }
@@ -980,20 +990,22 @@ public class BarnardEngine(private val appContext: Context) {
             .setReportDelay(0)
             .build()
 
-        val cb = createScanCallback()
-        scanCallback = cb
-
         val filter = ScanFilter.Builder()
             .setServiceUuid(ParcelUuid(serviceUuid))
             .build()
 
-        synchronized(eventInfoStateLock) {
-            val now = System.currentTimeMillis()
-            eventInfoRetryBudget.reset(now)
-            eventInfoDiscoverySession = BarnardEventInfoDiscoverySession(now)
+        try {
+            s.startScan(listOf(filter), settings, cb)
+        } catch (e: Exception) {
+            synchronized(gattCallback) {
+                if (scanCallback === cb) isScanning = false
+            }
+            throw e
         }
-        s.startScan(listOf(filter), settings, cb)
-        isScanning = true
+        if (synchronized(gattCallback) { scanCallback !== cb || !isScanning }) {
+            s.stopScan(cb)
+            return
+        }
 
         s.flushPendingScanResults(cb)
         emitState("scan_start")
@@ -1004,15 +1016,17 @@ public class BarnardEngine(private val appContext: Context) {
         // Spec 134: stopping Scan clears the relay lease, the density handles,
         // and the cached envelope, whether or not Scan was actually running.
         tearDownParticipantRelay("host_stop")
-        if (!isScanning) return
-        scanCallback?.let { cb ->
-            if (hasScanPermission()) {
-                adapter?.bluetoothLeScanner?.stopScan(cb)
-            }
+        val cb = synchronized(gattCallback) {
+            if (!isScanning) return
+            isScanning = false
+            val previous = scanCallback
+            scanCallback = null
+            resetPeerDiscoveryState("scan_stop")
+            previous
         }
-        scanCallback = null
-        isScanning = false
-        resetPeerDiscoveryState("scan_stop")
+        if (cb != null && hasScanPermission()) {
+            adapter?.bluetoothLeScanner?.stopScan(cb)
+        }
 
         emitState("scan_stop")
         emitDebug("info", "scan_stop", null)
@@ -1021,6 +1035,7 @@ public class BarnardEngine(private val appContext: Context) {
     private fun resetPeerDiscoveryState(reason: String): Unit = synchronized(gattCallback) {
         cancelConnectWatchdog()
         mainHandler.removeCallbacksAndMessages(retryToken)
+        retryToken = Any()
         connectQueue.clear()
         pendingConnect = null
         activeGatt?.close()
@@ -1605,8 +1620,8 @@ public class BarnardEngine(private val appContext: Context) {
 
     private fun createScanCallback(): ScanCallback {
         return object : ScanCallback() {
-            override fun onScanFailed(errorCode: Int) {
-                if (scanCallback !== this) return
+            override fun onScanFailed(errorCode: Int): Unit = synchronized(gattCallback) {
+                if (scanCallback !== this || !isScanning) return
                 Log.e(TAG, "onScanFailed: errorCode=$errorCode")
                 emitError("scan_failed", "errorCode=$errorCode", recoverable = true)
                 isScanning = false
@@ -1615,22 +1630,23 @@ public class BarnardEngine(private val appContext: Context) {
             }
 
             override fun onScanResult(callbackType: Int, result: ScanResult) {
-                handleScanResult(result)
+                handleScanResult(this, result)
             }
 
             override fun onBatchScanResults(results: MutableList<ScanResult>) {
-                for (r in results) handleScanResult(r)
+                for (r in results) handleScanResult(this, r)
             }
         }
     }
 
-    private fun handleScanResult(result: ScanResult) {
+    private fun handleScanResult(source: ScanCallback, result: ScanResult) {
         // Keep the Scan decision and queue insertion atomic with GATT, but connect
         // on this turn, after releasing the monitor.
-        if (queueScanResult(result)) pumpConnectQueue()
+        if (queueScanResult(source, result)) pumpConnectQueue()
     }
 
-    private fun queueScanResult(result: ScanResult): Boolean = synchronized(gattCallback) {
+    private fun queueScanResult(source: ScanCallback, result: ScanResult): Boolean = synchronized(gattCallback) {
+        if (scanCallback !== source || !isScanning) return false
         val device = result.device ?: return false
         val address = device.address ?: return false
         if (!isBarnardScanResult(result)) {
@@ -1717,6 +1733,14 @@ public class BarnardEngine(private val appContext: Context) {
 
     private fun enqueueConnect(device: BluetoothDevice, eventInfoOnly: Boolean = false) {
         if (synchronized(gattCallback) { queueConnectLocked(device, eventInfoOnly) }) pumpConnectQueue()
+    }
+
+    // A reset cannot cancel an already dispatched Handler task.
+    private fun enqueueRetry(token: Any, device: BluetoothDevice, eventInfoOnly: Boolean = false) {
+        val queued = synchronized(gattCallback) {
+            token === retryToken && isScanning && queueConnectLocked(device, eventInfoOnly)
+        }
+        if (queued) pumpConnectQueue()
     }
 
     private fun queueConnectLocked(device: BluetoothDevice, eventInfoOnly: Boolean = false): Boolean {
@@ -1891,11 +1915,10 @@ public class BarnardEngine(private val appContext: Context) {
         val deadlineMs = eventInfoRetryBudget.recordRecoverableFailure(address, nowMs)
         emitDebug("info", "gatt_event_info_unavailable", mapOf("address" to address, "reason" to reason))
         if (deadlineMs != null && device != null) {
+            val token = retryToken
             mainHandler.postAtTime({
-                if (isScanning) {
-                    enqueueConnect(device, eventInfoOnly = true)
-                }
-            }, retryToken, android.os.SystemClock.uptimeMillis() + (deadlineMs - nowMs))
+                enqueueRetry(token, device, eventInfoOnly = true)
+            }, token, android.os.SystemClock.uptimeMillis() + (deadlineMs - nowMs))
         }
     }
 
@@ -1938,9 +1961,10 @@ public class BarnardEngine(private val appContext: Context) {
 
     private fun schedulePendingBoundaryRetry(address: String) {
         val device = pendingBoundaryRetryDevices.remove(address) ?: return
+        val token = retryToken
         mainHandler.postAtTime(
-            { if (isScanning) enqueueConnect(device) },
-            retryToken,
+            { enqueueRetry(token, device) },
+            token,
             android.os.SystemClock.uptimeMillis() + BarnardCrypto.rpidBoundaryRetryDelayMs
         )
     }
