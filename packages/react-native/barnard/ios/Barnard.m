@@ -70,6 +70,12 @@ RCT_EXTERN_METHOD(leaveEvent:(RCTPromiseResolveBlock)resolve
 RCT_EXTERN_METHOD(dispose:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
 
+// Serialize requests and disposal with the CoreBluetooth delegates.
+- (dispatch_queue_t)methodQueue
+{
+  return dispatch_get_main_queue();
+}
+
 + (BOOL)requiresMainQueueSetup
 {
   return NO;
