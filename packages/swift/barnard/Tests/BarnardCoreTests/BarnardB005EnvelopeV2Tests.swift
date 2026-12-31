@@ -68,7 +68,11 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
     // Name starts at container offset 4 (container header) + 1 (envelopeVersion) + 20 + 20 + 32 + 1 (n)
     // + 33*n (keys) + 25 (a offset into fixed window fields) = 136 for vector 1 (n = 1).
     let nameStart = 136
+    let recoverer = AlwaysAcceptingRecoverer(key: hex(v["authority_public_key"]!))
+    container[nameStart] = 0x58
+    XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
     container[nameStart] = 0xff // invalid UTF-8 lead byte, same length as the original name
+    XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
     XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator))
   }
 
@@ -83,10 +87,13 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
     let decomposedJamo: [UInt8] = [0xe1, 0x84, 0x80, 0xe1, 0x85, 0xa1]
     var name = decomposedJamo
     name += [UInt8](repeating: UInt8(ascii: "x"), count: nameLength - decomposedJamo.count)
-    container.replaceSubrange(nameStart..<(nameStart + nameLength), with: name)
-    // Discriminating: `verify` calls `strictDisplayName` (which consults `nameValidator`)
-    // before it ever computes the signature digest, so this rejection can only come from the
-    // name check, never from a signature mismatch caused by the mutated name bytes.
+    // Hold recovery constant so the stale signature cannot mask a missing NFC check.
+    let recoverer = AlwaysAcceptingRecoverer(key: hex(v["authority_public_key"]!))
+    let range = nameStart..<(nameStart + nameLength)
+    container.replaceSubrange(range, with: [UInt8](repeating: 0x78, count: nameLength))
+    XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
+    container.replaceSubrange(range, with: name)
+    XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
     XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator))
   }
 
