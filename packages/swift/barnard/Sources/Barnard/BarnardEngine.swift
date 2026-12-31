@@ -1671,6 +1671,13 @@ public final class BarnardEngine: NSObject {
   }
 
   func endGattAttempt(_ id: UUID, now: Date = Date()) {
+    if peripheralReadValues[id] != nil && !isResolutionBackedOff(id, now: now) {
+      markGattResolutionFailed(id, reason: "disconnected", recoverable: true)
+    }
+    clearGattAttempt(id, now: now)
+  }
+
+  private func clearGattAttempt(_ id: UUID, now: Date = Date()) {
     guard peripheralReadValues.removeValue(forKey: id) != nil else { return }
     eventInfoRetryBudget.endConnection(id, now: now.timeIntervalSince1970)
   }
@@ -1678,7 +1685,7 @@ public final class BarnardEngine: NSObject {
   private func finishConnection(_ peripheral: CBPeripheral) {
     let id = peripheral.identifier
     peripheralCharacteristics.removeValue(forKey: id)
-    endGattAttempt(id)
+    clearGattAttempt(id)
     b004ReadRetries.removeValue(forKey: id)
     lastDiscoveryNameById.removeValue(forKey: id)
     centralManager?.cancelPeripheralConnection(peripheral)
@@ -2147,7 +2154,7 @@ extension BarnardEngine: CBCentralManagerDelegate {
       extra: ["error": error?.localizedDescription ?? "unknown"]
     )
     peripheralCharacteristics.removeValue(forKey: id)
-    endGattAttempt(id)
+    clearGattAttempt(id)
     activePeripheral = nil
     pumpConnectQueue()
   }
