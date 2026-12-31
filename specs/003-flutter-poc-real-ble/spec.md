@@ -213,6 +213,7 @@ CoreBluetooth imposes strict limits on what iOS can Advertise and how reliably i
 
 - Required permissions MUST be declared by the plugin Android manifest where manifest merge can carry them into the host app.
 - Runtime permissions MUST be exposed through `getPermissionStatus()` and `requestPermissions()` so host apps can trigger permission dialogs at a deliberate point in their own UX.
+- If Android throws while starting a permission request, the plugin MUST leave the request history unchanged, report the error and allow a retry.
 - Missing permissions MUST still be validated at Scan/Advertise time and surfaced as ConstraintEvent/ErrorEvent.
 - On Android 12+ (`API 31+`), `BLUETOOTH_SCAN` MUST use `android:usesPermissionFlags="neverForLocation"` by default; location runtime permission is only required for legacy Android Scan paths (`API 23..30`).
 - Advertise limitations (device does not support, settings disabled, etc.) MUST be surfaced with reason codes.

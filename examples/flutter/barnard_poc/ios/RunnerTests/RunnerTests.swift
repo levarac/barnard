@@ -1,24 +1,29 @@
 import Flutter
-import UIKit
 import XCTest
-
-
-@testable import barnard_ble
-
-// This demonstrates a simple unit test of the Swift portion of this plugin's implementation.
-//
-// See https://developer.apple.com/documentation/xctest for more information about using XCTest.
+import barnard
 
 class RunnerTests: XCTestCase {
 
-  func testGetPlatformVersion() {
-    let plugin = BarnardBlePlugin()
+  func testCapabilities() {
+    let plugin = BarnardPlugin()
+    let done = expectation(description: "capabilities returned")
+    plugin.handle(FlutterMethodCall(methodName: "getCapabilities", arguments: nil)) { result in
+      let capabilities = result as? [String: Any]
+      XCTAssertEqual(capabilities?["supportedTransports"] as? [String], ["ble"])
+      XCTAssertEqual(capabilities?["supportsGattFallback"] as? Bool, true)
+      done.fulfill()
+    }
+    waitForExpectations(timeout: 1)
+  }
+
+  func testPlatformVersionIsUnsupported() {
+    let plugin = BarnardPlugin()
 
     let call = FlutterMethodCall(methodName: "getPlatformVersion", arguments: [])
 
     let resultExpectation = expectation(description: "result block must be called.")
     plugin.handle(call) { result in
-      XCTAssertEqual(result as! String, "iOS " + UIDevice.current.systemVersion)
+      XCTAssertTrue((result as AnyObject?) === FlutterMethodNotImplemented)
       resultExpectation.fulfill()
     }
     waitForExpectations(timeout: 1)

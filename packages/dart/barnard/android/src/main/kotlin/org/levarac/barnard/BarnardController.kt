@@ -98,14 +98,14 @@ internal class BarnardController(
         appContext.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val adapter: BluetoothAdapter? = bluetoothManager?.adapter
 
-    private var gattServer: BluetoothGattServer? = null
+    private val serviceRegistration = BarnardV2Policy.ServiceRegistration<BluetoothGattServer>()
 
     // MARK: - State
 
-    private var isScanning: Boolean = false
-    private var isAdvertising: Boolean = false
+    @Volatile private var isScanning: Boolean = false
+    @Volatile private var isAdvertising: Boolean = false
     private var allowDuplicates: Boolean = true
-    private var formatVersion: Int = 1
+    @Volatile private var formatVersion: Int = 1
     private var debugOriginalName: String? = null
     private val unavailableRssi: Int = 127
     private var eninMode: BarnardCrypto.EninMode = BarnardCrypto.EninMode.FIXED_LENGTH
@@ -114,7 +114,7 @@ internal class BarnardController(
 
     // MARK: - Event Mode
 
-    private var eventCode: String? = null
+    @Volatile private var eventCode: String? = null
     @Volatile
     private var currentTek: ByteArray = ByteArray(16)
 
@@ -141,9 +141,14 @@ internal class BarnardController(
     private val connectQueue: ArrayDeque<BluetoothDevice> = ArrayDeque()
     private val lastConnectAttemptAtMs: MutableMap<String, Long> = mutableMapOf()
     private val resolutionBackoffUntilMs: MutableMap<String, Long> = mutableMapOf()
+    private val boundaryRetryOverrides = mutableSetOf<String>()
+    private val usedBoundaryRetryOverrides = mutableSetOf<String>()
+    private var retryToken = Any()
     private val pendingBoundaryRetryDevices: MutableMap<String, BluetoothDevice> = mutableMapOf()
     private val boundaryRetryBudget = BarnardV2Policy.BoundaryRetryBudget()
-    private var activeGatt: BluetoothGatt? = null
+    @Volatile private var activeGatt: BluetoothGatt? = null
+    private class PendingConnection(val device: BluetoothDevice)
+    private var pendingConnect: PendingConnection? = null
 
     private val maxConnectQueue: Int = 20
     private val cooldownPerPeerMs: Long = 10_000
@@ -154,17 +159,21 @@ internal class BarnardController(
     // whose BLE MAC has since rotated pins `activeGatt` forever, starving
     // every subsequently-discovered peripheral as "scan only, awaiting
     // GATT". Arm a manual watchdog that closes the GATT and releases the
-    // pin if no connection progress is made.
+    // pin if the current service exceeds its deadline.
     private val connectTimeoutMs: Long = 8_000
     private var connectWatchdog: Runnable? = null
 
     // MARK: - Central GATT State (v2)
 
     private data class GattReadValues(
+        var services: List<BluetoothGattService> = emptyList(),
+        val serviceIndex: Int = 0,
+        var resolved: Boolean = false,
         var eventCodeHash: ByteArray? = null,
         var rpid: ByteArray? = null,
         var rpidReadStartedAtMs: Long? = null,
         var rpidReadCompletedAtMs: Long? = null,
+        var waitingForDisplayId: Boolean = false,
         var detectedDisplayId: ByteArray? = null
     )
 
@@ -380,13 +389,15 @@ internal class BarnardController(
 
     private fun joinEvent(code: String) {
         resetPeerDiscoveryState("join_event")
-        eventCode = code
-        prefs.edit().putString("eventCode", code).apply()
-
         val deviceSecret = getOrCreateDeviceSecret()
-        currentTek = BarnardCrypto.deriveTekForEvent(deviceSecret, code)
-
-        rebuildGattServerIfNeeded()
+        val nextTek = BarnardCrypto.deriveTekForEvent(deviceSecret, code)
+        synchronized(this) {
+            eventCode = code
+            cachedReporterPayload = null
+            currentTek = nextTek
+            rebuildGattServerIfNeeded()
+            prefs.edit().putString("eventCode", code).apply()
+        }
 
         emitState("join_event")
         emitDebug("info", "join_event", mapOf(
@@ -397,13 +408,15 @@ internal class BarnardController(
 
     private fun leaveEvent() {
         resetPeerDiscoveryState("leave_event")
-        eventCode = null
-        prefs.edit().remove("eventCode").apply()
-
         val deviceSecret = getOrCreateDeviceSecret()
-        currentTek = BarnardCrypto.deriveTekForAnonymous(deviceSecret)
-
-        rebuildGattServerIfNeeded()
+        val nextTek = BarnardCrypto.deriveTekForAnonymous(deviceSecret)
+        synchronized(this) {
+            eventCode = null
+            cachedReporterPayload = null
+            currentTek = nextTek
+            rebuildGattServerIfNeeded()
+            prefs.edit().remove("eventCode").apply()
+        }
 
         emitState("leave_event")
         emitDebug("info", "leave_event", null)
@@ -413,24 +426,32 @@ internal class BarnardController(
         get() = eventCode != null
 
     private fun configure(args: Map<*, *>) {
-        eninMode = when (args["eninMode"] as? String) {
+        val mode = when (args["eninMode"] as? String) {
             "beaconSlot" -> BarnardCrypto.EninMode.BEACON_SLOT
             else -> BarnardCrypto.EninMode.FIXED_LENGTH
         }
-        eninSeconds = ((args["eninSeconds"] as? Number)?.toLong() ?: 300L).coerceIn(12L, 3600L)
-
+        val seconds = ((args["eninSeconds"] as? Number)?.toLong() ?: 300L).coerceIn(12L, 3600L)
         val chain = args["beaconChain"] as? Map<*, *>
-        beaconChain = BarnardCrypto.BeaconChainConfig(
+        val config = BarnardCrypto.BeaconChainConfig(
             chainId = chain?.get("chainId") as? String ?: "mainnet",
             genesisUnixSeconds = (chain?.get("genesisUnixSeconds") as? Number)?.toLong() ?: 1606824023L,
             slotSeconds = (chain?.get("slotSeconds") as? Number)?.toLong() ?: 12L,
         )
 
-        (args["eventCode"] as? String)?.let { code ->
-            if (code.isNotEmpty() && code != eventCode) joinEvent(code)
+        synchronized(gattCallback) {
+            if (eninMode != mode || eninSeconds != seconds || beaconChain != config) {
+                resetPeerDiscoveryState("configure")
+                synchronized(this) {
+                    eninMode = mode
+                    eninSeconds = seconds
+                    beaconChain = config
+                }
+            }
+            (args["eventCode"] as? String)?.let { code ->
+                if (code.isNotEmpty() && code != eventCode) joinEvent(code)
+            }
+            knownPeers.clear()
         }
-
-        knownPeers.clear()
         emitDebug("info", "configure", mapOf(
             "eninMode" to eninModeName(),
             "eninSeconds" to eninSeconds,
@@ -493,11 +514,16 @@ internal class BarnardController(
             emitError("scan_failed", "BluetoothLeScanner is null", recoverable = true)
             return
         }
-        if (isScanning) return
+        val cb = createScanCallback()
+        val previous = synchronized(gattCallback) {
+            if (isScanning) return
+            isScanning = true
+            scanCallback.also { scanCallback = cb }
+        }
 
-        scanCallback?.let { cb ->
+        previous?.let { old ->
             try {
-                s.stopScan(cb)
+                s.stopScan(old)
             } catch (e: Exception) {
                 Log.w(TAG, "stopScan before start failed: ${e.message}")
             }
@@ -508,16 +534,23 @@ internal class BarnardController(
             .setReportDelay(0)
             .build()
 
-        val cb = createScanCallback()
-        scanCallback = cb
-
         val filter = ScanFilter.Builder()
             .setServiceUuid(ParcelUuid(serviceUuid))
             .build()
 
         Log.i(TAG, "Starting BLE scan with scanner: $s, callback: $cb, filter: $serviceUuid")
-        s.startScan(listOf(filter), settings, cb)
-        isScanning = true
+        try {
+            s.startScan(listOf(filter), settings, cb)
+        } catch (e: Exception) {
+            synchronized(gattCallback) {
+                if (scanCallback === cb) isScanning = false
+            }
+            throw e
+        }
+        if (synchronized(gattCallback) { scanCallback !== cb || !isScanning }) {
+            s.stopScan(cb)
+            return
+        }
 
         s.flushPendingScanResults(cb)
         Log.i(TAG, "BLE scan started (LOW_LATENCY, service UUID filter)")
@@ -526,23 +559,28 @@ internal class BarnardController(
     }
 
     private fun stopScan() {
-        if (!isScanning) return
-        scanCallback?.let { cb ->
-            if (hasScanPermission()) {
-                adapter?.bluetoothLeScanner?.stopScan(cb)
-            }
+        val cb = synchronized(gattCallback) {
+            if (!isScanning) return
+            isScanning = false
+            val previous = scanCallback
+            scanCallback = null
+            resetPeerDiscoveryState("scan_stop")
+            previous
         }
-        scanCallback = null
-        isScanning = false
-        cancelConnectWatchdog()
-        resetPeerDiscoveryState("scan_stop")
+        if (cb != null && hasScanPermission()) {
+            adapter?.bluetoothLeScanner?.stopScan(cb)
+        }
 
         emitState("scan_stop")
         emitDebug("info", "scan_stop", null)
     }
 
-    private fun resetPeerDiscoveryState(reason: String) {
+    private fun resetPeerDiscoveryState(reason: String): Unit = synchronized(gattCallback) {
+        cancelConnectWatchdog()
+        mainHandler.removeCallbacksAndMessages(retryToken)
+        retryToken = Any()
         connectQueue.clear()
+        pendingConnect = null
         activeGatt?.close()
         activeGatt = null
 
@@ -551,6 +589,8 @@ internal class BarnardController(
         lastDiscoveryNameById.clear()
         lastConnectAttemptAtMs.clear()
         resolutionBackoffUntilMs.clear()
+        boundaryRetryOverrides.clear()
+        usedBoundaryRetryOverrides.clear()
         pendingBoundaryRetryDevices.clear()
         boundaryRetryBudget.clearAll()
         peripheralReadValues.clear()
@@ -590,9 +630,7 @@ internal class BarnardController(
             emitError("advertise_failed", "BluetoothLeAdvertiser is null", recoverable = true)
             return
         }
-        if (isAdvertising) return
-
-        ensureGattServer()
+        if (isAdvertising && serviceRegistration.hasServer()) return
 
         val localName = if (isDebugBuild()) {
             val deviceSecret = getOrCreateDeviceSecret()
@@ -603,12 +641,6 @@ internal class BarnardController(
             }
             val suffix = tail.joinToString("") { "%02x".format(it) }.uppercase()
             val debugName = "BND-" + if (suffix.isEmpty()) "DEAD" else suffix
-            if (debugOriginalName == null && !a.name.isNullOrEmpty()) {
-                debugOriginalName = a.name
-            }
-            if (a.name != debugName) {
-                a.name = debugName
-            }
             debugName
         } else {
             "BNRD"
@@ -623,8 +655,27 @@ internal class BarnardController(
             .addServiceUuid(ParcelUuid(serviceUuid))
             .setIncludeDeviceName(isDebugBuild())
             .build()
-        adv.startAdvertising(settings, data, advertiseCallback)
-        isAdvertising = true
+        val cb = synchronized(this) {
+            // Event switches and stop must see the server and its Advertise owner together.
+            if (!ensureGattServer()) return
+            if (isAdvertising) return
+            if (isDebugBuild()) {
+                if (debugOriginalName == null && !a.name.isNullOrEmpty()) debugOriginalName = a.name
+                if (a.name != localName) a.name = localName
+            }
+            isAdvertising = true
+            createAdvertiseCallback().also { advertiseCallback = it }
+        }
+        try {
+            adv.startAdvertising(settings, data, cb)
+        } catch (e: Exception) {
+            clearAdvertiseState(cb)
+            throw e
+        }
+        if (synchronized(this) { advertiseCallback !== cb || !isAdvertising }) {
+            adv.stopAdvertising(cb)
+            return
+        }
         emitState("advertise_start")
         emitDebug(
             "info",
@@ -638,50 +689,66 @@ internal class BarnardController(
     }
 
     private fun stopAdvertise() {
-        if (!isAdvertising) return
+        val cb = synchronized(this) {
+            if (!isAdvertising) return
+            advertiseCallback
+        }
         if (hasAdvertisePermission()) {
-            adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback)
+            adapter?.bluetoothLeAdvertiser?.stopAdvertising(cb)
         }
-        if (BuildConfig.DEBUG) {
-            val original = debugOriginalName
-            if (original != null && adapter?.name != original) {
-                adapter?.name = original
-            }
-            debugOriginalName = null
-        }
-        isAdvertising = false
-        gattServer?.close()
-        gattServer = null
+        if (!clearAdvertiseState(cb)) return
         emitState("advertise_stop")
         emitDebug("info", "advertise_stop", null)
+    }
+
+    private fun clearAdvertiseState(cb: AdvertiseCallback, errorCode: Int? = null): Boolean {
+        val server = synchronized(this) {
+            if (advertiseCallback !== cb || !isAdvertising) return false
+            if (errorCode != null) emitError("advertise_failed", "errorCode=$errorCode", recoverable = true)
+            if (BuildConfig.DEBUG) {
+                val original = debugOriginalName
+                if (original != null && adapter?.name != original) {
+                    adapter?.name = original
+                }
+                debugOriginalName = null
+            }
+            isAdvertising = false
+            serviceRegistration.clear()
+        }
+        server?.close()
+        if (errorCode != null) emitState("advertise_failed")
+        return true
     }
 
     // MARK: - GATT Server (v2)
 
     @SuppressLint("MissingPermission")
-    private fun ensureGattServer() {
-        if (gattServer != null) return
-        buildAndAddGattServer()
-    }
+    private fun ensureGattServer(): Boolean =
+        serviceRegistration.hasServer() || buildAndAddGattServer()
 
     @SuppressLint("MissingPermission")
     private fun rebuildGattServerIfNeeded() {
+        val previous = serviceRegistration.clear()
         if (!hasConnectPermission()) return
-        gattServer?.close()
-        gattServer = null
+        previous?.close()
         if (isAdvertising) {
             buildAndAddGattServer()
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun buildAndAddGattServer() {
+    @Synchronized
+    private fun buildAndAddGattServer(): Boolean {
         if (!hasConnectPermission()) {
             emitConstraint("permission_denied", "Missing BLUETOOTH_CONNECT permission", requiredAction = "grant_permission")
-            return
+            return false
         }
-        val manager = bluetoothManager ?: return
-        val server = manager.openGattServer(appContext, gattServerCallback)
+        val callback = GattServerCallback()
+        val server = bluetoothManager?.openGattServer(appContext, callback) ?: run {
+            emitError("gatt_service_add_failed", "openGattServer failed", recoverable = true)
+            return false
+        }
+        callback.server = server
 
         val service = BluetoothGattService(serviceUuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
 
@@ -709,11 +776,12 @@ internal class BarnardController(
         )
         service.addCharacteristic(eventCodeHashCh)
 
-        server.addService(service)
-        gattServer = server
-        emitDebug("info", "gatt_server_started", mapOf(
-            "characteristics" to listOf("RPID", "displayId", "EventCodeHash")
-        ))
+        if (!serviceRegistration.start(server) { server.addService(service) }) {
+            server.close()
+            emitError("gatt_service_add_failed", "addService failed", recoverable = true)
+            return false
+        }
+        return true
     }
 
     // MARK: - RPID Payload Generation
@@ -723,13 +791,16 @@ internal class BarnardController(
      * and RPI from the same timestamp.
      */
     @Synchronized
-    private fun computePayload(nowMs: Long): ByteArray {
+    private fun computePayload(nowMs: Long): ByteArray = reporterSnapshot(nowMs).payload
+
+    @Synchronized
+    private fun reporterSnapshot(nowMs: Long): CachedReporterPayload {
         val enin = currentEnin(nowMs)
         val tek = currentTek
         val tekHash = tek.contentHashCode()
         val cached = cachedReporterPayload
         if (cached != null && cached.enin == enin && cached.tekHash == tekHash) {
-            return cached.payload
+            return cached
         }
 
         val rpik = BarnardCrypto.deriveRpik(tek)
@@ -738,8 +809,7 @@ internal class BarnardController(
         val payload = ByteArray(17)
         payload[0] = (formatVersion and 0xFF).toByte()
         System.arraycopy(rpi, 0, payload, 1, 16)
-        cachedReporterPayload = CachedReporterPayload(enin, tekHash, payload)
-        return payload
+        return CachedReporterPayload(enin, tekHash, payload).also { cachedReporterPayload = it }
     }
 
     // MARK: - Event Emission
@@ -793,19 +863,11 @@ internal class BarnardController(
         detectedDisplayIdHex: String?,
         debugLocalName: String? = null
     ) {
-        if (payloadBytes.size != 17) {
-            emitDebug("warn", "payload_invalid_length", mapOf("length" to payloadBytes.size))
-            return
-        }
         val version = payloadBytes[0].toInt() and 0xFF
-        if (version != 1) {
-            emitDebug("warn", "payload_unsupported_version", mapOf("formatVersion" to version))
-            return
-        }
 
         // Atomic reporter snapshot at the observation timestamp.
-        val reporterPayload = computePayload(timestampMs)
-        val enin = currentEnin(timestampMs).toLong()
+        val reporter = reporterSnapshot(timestampMs)
+        val enin = reporter.enin.toLong()
 
         val payload = mutableMapOf<String, Any?>(
             "type" to "detection",
@@ -813,7 +875,7 @@ internal class BarnardController(
             "transport" to "ble",
             "formatVersion" to version,
             "rpid" to payloadBytes.toHex(),
-            "reporterRpid" to reporterPayload.toHex(),
+            "reporterRpid" to reporter.payload.toHex(),
             "detectedDisplayId" to detectedDisplayIdHex,
             "enin" to enin,
             "rssi" to rssi,
@@ -833,14 +895,14 @@ internal class BarnardController(
         val peer = knownPeers[address] ?: return
 
         // Atomic reporter snapshot (same contract as DetectionEvent).
-        val reporterPayload = computePayload(timestampMs)
-        val enin = currentEnin(timestampMs).toLong()
+        val reporter = reporterSnapshot(timestampMs)
+        val enin = reporter.enin.toLong()
 
         val payload = mutableMapOf<String, Any?>(
             "type" to "rssi_update",
             "timestamp" to BarnardIso8601.fromMs(timestampMs),
             "rpid" to peer.rpid.toHex(),
-            "reporterRpid" to reporterPayload.toHex(),
+            "reporterRpid" to reporter.payload.toHex(),
             "enin" to enin,
             "rssi" to rssi,
         )
@@ -920,7 +982,11 @@ internal class BarnardController(
     private fun requestPermissions(result: MethodChannel.Result) {
         val missing = requiredRuntimePermissions().filter { !hasPermission(it) }
         if (missing.isEmpty()) {
-            result.success(getPermissionStatus())
+            val status = getPermissionStatus()
+            val pending = pendingPermissionResult
+            pendingPermissionResult = null
+            pending?.success(status)
+            result.success(status)
             return
         }
         val requestable = missing.filterNot { isPermissionRequestBlocked(it) }
@@ -949,8 +1015,14 @@ internal class BarnardController(
         }
 
         pendingPermissionResult = result
+        try {
+            currentActivity.requestPermissions(requestable.toTypedArray(), permissionRequestCode)
+        } catch (e: Exception) {
+            pendingPermissionResult = null
+            result.error("E_REQUEST_PERMISSIONS", e.message, null)
+            return
+        }
         markPermissionsRequested(requestable)
-        currentActivity.requestPermissions(requestable.toTypedArray(), permissionRequestCode)
     }
 
     private fun openAppSettings() {
@@ -1047,15 +1119,18 @@ internal class BarnardController(
 
     // MARK: - Advertise Callback
 
-    private val advertiseCallback = object : AdvertiseCallback() {
+    private var advertiseCallback: AdvertiseCallback = createAdvertiseCallback()
+
+    private fun createAdvertiseCallback(): AdvertiseCallback = object : AdvertiseCallback() {
         override fun onStartFailure(errorCode: Int) {
-            emitError("advertise_failed", "errorCode=$errorCode", recoverable = true)
-            isAdvertising = false
-            emitState("advertise_failed")
+            clearAdvertiseState(this, errorCode)
         }
 
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings) {
-            emitDebug("info", "advertise_started", null)
+            synchronized(this@BarnardController) {
+                if (advertiseCallback !== this || !isAdvertising) return
+                emitDebug("info", "advertise_started", null)
+            }
         }
     }
 
@@ -1065,28 +1140,37 @@ internal class BarnardController(
 
     private fun createScanCallback(): ScanCallback {
         return object : ScanCallback() {
-            override fun onScanFailed(errorCode: Int) {
+            override fun onScanFailed(errorCode: Int): Unit = synchronized(gattCallback) {
+                if (scanCallback !== this || !isScanning) return
                 Log.e(TAG, "onScanFailed: errorCode=$errorCode")
                 emitError("scan_failed", "errorCode=$errorCode", recoverable = true)
                 isScanning = false
+                resetPeerDiscoveryState("scan_failed")
                 emitState("scan_failed")
             }
 
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 Log.d(TAG, "onScanResult: ${result.device?.address} name=${result.scanRecord?.deviceName} rssi=${result.rssi}")
-                handleScanResult(result)
+                handleScanResult(this, result)
             }
 
             override fun onBatchScanResults(results: MutableList<ScanResult>) {
                 Log.d(TAG, "onBatchScanResults: ${results.size} results")
-                for (r in results) handleScanResult(r)
+                for (r in results) handleScanResult(this, r)
             }
         }
     }
 
-    private fun handleScanResult(result: ScanResult) {
-        val device = result.device ?: return
-        val address = device.address ?: return
+    private fun handleScanResult(source: ScanCallback, result: ScanResult) {
+        // Keep the Scan decision and queue insertion atomic with GATT, but connect
+        // on this turn, after releasing the monitor.
+        if (queueScanResult(source, result)) pumpConnectQueue()
+    }
+
+    private fun queueScanResult(source: ScanCallback, result: ScanResult): Boolean = synchronized(gattCallback) {
+        if (scanCallback !== source || !isScanning) return false
+        val device = result.device ?: return false
+        val address = device.address ?: return false
         if (!isBarnardScanResult(result)) {
             emitDebug(
                 "trace",
@@ -1098,7 +1182,7 @@ internal class BarnardController(
                     "isConnectable" to isConnectableResult(result),
                 )
             )
-            return
+            return false
         }
         val nowMs = System.currentTimeMillis()
         if (!isUsableRssi(result.rssi)) {
@@ -1107,11 +1191,11 @@ internal class BarnardController(
                 "rssi" to result.rssi,
                 "name" to result.scanRecord?.deviceName
             ))
-            return
+            return false
         }
         if (!allowDuplicates) {
             val last = discoveredAt[address]
-            if (last != null && nowMs - last < 2_000) return
+            if (last != null && nowMs - last < 2_000) return false
         }
         discoveredRssi[address] = result.rssi
         discoveredAt[address] = nowMs
@@ -1132,6 +1216,7 @@ internal class BarnardController(
             val currentEnin = currentEnin(nowMs).toLong()
             if (BarnardV2Policy.shouldEmitRssiUpdate(knownPeer.enin, currentEnin)) {
                 emitRssiUpdate(address, result.rssi, nowMs)
+                return false
             } else {
                 knownPeers.remove(address)
                 emitDebug("trace", "known_peer_rpid_expired", mapOf(
@@ -1139,16 +1224,12 @@ internal class BarnardController(
                     "cachedEnin" to knownPeer.enin,
                     "currentEnin" to currentEnin,
                 ))
-                // Force a fresh resolution. enqueueConnect dedups against in-flight /
-                // queued connects, so following advertisements on the same address
-                // remain safe.
-                enqueueConnect(device)
             }
         } else if (isResolutionBackedOff(address, nowMs)) {
             emitResolutionBackoff(address, nowMs)
-        } else {
-            enqueueConnect(device)
+            return false
         }
+        queueConnectLocked(device)
     }
 
     private fun isBarnardScanResult(result: ScanResult): Boolean {
@@ -1174,79 +1255,113 @@ internal class BarnardController(
     // MARK: - Connection Queue
 
     private fun enqueueConnect(device: BluetoothDevice) {
-        val address = device.address ?: return
-        val nowMs = System.currentTimeMillis()
-        if (isResolutionBackedOff(address, nowMs)) {
-            emitResolutionBackoff(address, nowMs)
-            return
+        if (synchronized(gattCallback) { queueConnectLocked(device) }) pumpConnectQueue()
+    }
+
+    // A reset cannot cancel an already dispatched Handler task.
+    private fun enqueueRetry(token: Any, device: BluetoothDevice) {
+        val queued = synchronized(gattCallback) {
+            token === retryToken && isScanning && queueConnectLocked(device)
         }
-        if (connectQueue.any { it.address == address }) return
-        if (activeGatt?.device?.address == address) return
+        if (queued) pumpConnectQueue()
+    }
+
+    private fun queueConnectLocked(device: BluetoothDevice): Boolean {
+        val address = device.address ?: return false
+        val nowMs = System.currentTimeMillis()
+        if (isResolutionBackedOff(address, nowMs) && !boundaryRetryOverrides.remove(address)) {
+            emitResolutionBackoff(address, nowMs)
+            return false
+        }
+        if (connectQueue.any { it.address == address }) return false
+        if (activeGatt?.device?.address == address || pendingConnect?.device?.address == address) return false
 
         if (connectQueue.size >= maxConnectQueue) {
             emitDebug("warn", "connect_queue_full", mapOf("max" to maxConnectQueue))
-            return
+            return false
         }
         connectQueue.add(device)
-        pumpConnectQueue()
+        return true
     }
 
-    @SuppressLint("MissingPermission")
-    private fun pumpConnectQueue() {
-        if (activeGatt != null) return
-        val device = connectQueue.removeFirstOrNull() ?: return
+    private fun claimConnection(): PendingConnection? = synchronized(gattCallback) {
+        if (activeGatt != null || pendingConnect != null) return null
+        if (connectQueue.isEmpty()) return null
         val nowMs = System.currentTimeMillis()
-        val key = device.address ?: ""
-        val last = lastConnectAttemptAtMs[key]
-        if (last != null && nowMs - last < cooldownPerPeerMs) {
-            connectQueue.add(device)
+        var shortestWaitMs = Long.MAX_VALUE
+        val index = connectQueue.indexOfFirst {
+            val last = lastConnectAttemptAtMs[it.address] ?: return@indexOfFirst true
             val remainingMs = cooldownPerPeerMs - (nowMs - last)
-            mainHandler.postDelayed({ pumpConnectQueue() }, remainingMs + 50)
-            return
+            shortestWaitMs = minOf(shortestWaitMs, remainingMs)
+            remainingMs <= 0
         }
+        if (index < 0) {
+            mainHandler.postDelayed({ pumpConnectQueue() }, shortestWaitMs)
+            return null
+        }
+        val device = connectQueue.removeAt(index)
+        val key = device.address ?: ""
         if (!hasConnectPermission()) {
             emitConstraint("permission_denied", "Missing BLUETOOTH_CONNECT permission", requiredAction = "grant_permission")
-            return
+            return null
         }
         lastConnectAttemptAtMs[key] = nowMs
         peripheralReadValues[key] = GattReadValues()
 
-        activeGatt =
-            if (Build.VERSION.SDK_INT >= 23) {
+        PendingConnection(device).also { pendingConnect = it }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun pumpConnectQueue() {
+        // Scan and GATT callbacks can already hold the monitor. Leave it before connectGatt.
+        if (Thread.holdsLock(gattCallback)) {
+            mainHandler.post { pumpConnectQueue() }
+            return
+        }
+        val pending = claimConnection() ?: return
+        val device = pending.device
+        val key = device.address ?: ""
+        val startedAt = android.os.SystemClock.uptimeMillis()
+        var gatt: BluetoothGatt? = null
+        var retired = false
+        try {
+            gatt = if (Build.VERSION.SDK_INT >= 23) {
                 device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
             } else {
                 @Suppress("DEPRECATION")
                 device.connectGatt(appContext, false, gattCallback)
             }
+        } finally {
+            synchronized(gattCallback) {
+                retired = pendingConnect !== pending
+                if (!retired) {
+                    pendingConnect = null
+                    activeGatt = gatt
+                    if (gatt == null) peripheralReadValues.remove(key)
+                }
+            }
+        }
+        if (retired) {
+            gatt?.close()
+            return
+        }
         emitDebug("trace", "connect_attempt", mapOf("address" to device.address))
-        armConnectWatchdog(device.address ?: "")
+        if (gatt != null) armConnectWatchdog(gatt, key, startedAt) else pumpConnectQueue()
     }
 
     @SuppressLint("MissingPermission")
-    private fun armConnectWatchdog(address: String) {
-        connectWatchdog?.let { mainHandler.removeCallbacks(it) }
-        val task = Runnable {
-            val current = activeGatt?.device?.address
-            if (current != address) return@Runnable
-            emitDebug(
-                "warn",
-                "connect_timeout",
-                mapOf("address" to address, "ms" to connectTimeoutMs)
-            )
-            markGattResolutionFailed(
-                address = address,
-                reason = "connect_timeout",
-                recoverable = true,
-                extra = mapOf("ms" to connectTimeoutMs)
-            )
-            activeGatt?.close()
-            activeGatt = null
-            peripheralReadValues.remove(address)
-            lastDiscoveryNameById.remove(address)
-            pumpConnectQueue()
+    private fun armConnectWatchdog(gatt: BluetoothGatt, address: String, startedAt: Long) {
+        synchronized(gattCallback) {
+            if (activeGatt !== gatt) return
+            cancelConnectWatchdog()
+            val task = object : Runnable {
+                override fun run() {
+                    gattCallback.onExchangeTimeout(gatt, address, this)
+                }
+            }
+            connectWatchdog = task
+            mainHandler.postAtTime(task, startedAt + connectTimeoutMs)
         }
-        connectWatchdog = task
-        mainHandler.postDelayed(task, connectTimeoutMs)
     }
 
     private fun cancelConnectWatchdog() {
@@ -1254,10 +1369,16 @@ internal class BarnardController(
         connectWatchdog = null
     }
 
+    private fun clearResolutionBackoff(address: String) {
+        resolutionBackoffUntilMs.remove(address)
+        boundaryRetryOverrides.remove(address)
+        usedBoundaryRetryOverrides.remove(address)
+    }
+
     private fun isResolutionBackedOff(address: String, nowMs: Long): Boolean {
         val until = resolutionBackoffUntilMs[address] ?: return false
         if (nowMs < until) return true
-        resolutionBackoffUntilMs.remove(address)
+        clearResolutionBackoff(address)
         return false
     }
 
@@ -1280,8 +1401,15 @@ internal class BarnardController(
         extra: Map<String, Any?> = emptyMap()
     ) {
         if (address.isEmpty()) return
+        if (peripheralReadValues[address]?.resolved == true) return
         val backoffMs = if (recoverable) resolutionFailureBackoffMs else resolutionRejectedBackoffMs
-        resolutionBackoffUntilMs[address] = System.currentTimeMillis() + backoffMs
+        // A disconnect error after a refused RPID must not shorten its backoff.
+        val now = System.currentTimeMillis()
+        val previousDeadline = resolutionBackoffUntilMs[address] ?: 0L
+        if (now >= previousDeadline) usedBoundaryRetryOverrides.remove(address)
+        val deadline = (now + backoffMs).coerceAtLeast(previousDeadline)
+        resolutionBackoffUntilMs[address] = deadline
+        boundaryRetryOverrides.remove(address)
         emitDebug(
             if (recoverable) "warn" else "info",
             "gatt_resolution_failed",
@@ -1289,7 +1417,7 @@ internal class BarnardController(
                 "address" to address,
                 "reason" to reason,
                 "recoverable" to recoverable,
-                "backoffMs" to backoffMs,
+                "backoffMs" to deadline - now,
             ) + extra
         )
     }
@@ -1325,15 +1453,45 @@ internal class BarnardController(
 
     private fun schedulePendingBoundaryRetry(address: String) {
         val device = pendingBoundaryRetryDevices.remove(address) ?: return
-        mainHandler.postDelayed(
-            {
-                if (isScanning) enqueueConnect(device)
-            },
-            BarnardCrypto.rpidBoundaryRetryDelayMs
+        val token = retryToken
+        mainHandler.postAtTime(
+            { enqueueRetry(token, device) },
+            token,
+            android.os.SystemClock.uptimeMillis() + BarnardCrypto.rpidBoundaryRetryDelayMs
         )
     }
 
+    @SuppressLint("MissingPermission")
+    private fun releaseConnection(gatt: BluetoothGatt) {
+        if (activeGatt !== gatt) return
+        cancelConnectWatchdog()
+        val address = gatt.device.address
+        peripheralReadValues.remove(address)
+        lastDiscoveryNameById.remove(address)
+        gatt.close()
+        activeGatt = null
+        schedulePendingBoundaryRetry(address)
+        pumpConnectQueue()
+    }
+
     private val gattCallback = object : BluetoothGattCallback() {
+        @Synchronized
+        fun onExchangeTimeout(gatt: BluetoothGatt, address: String, watchdog: Runnable) {
+            if (activeGatt !== gatt || connectWatchdog !== watchdog) return
+            emitDebug("warn", "connect_timeout", mapOf("address" to address, "ms" to connectTimeoutMs))
+            val values = peripheralReadValues[address]
+            if (values?.waitingForDisplayId == true) {
+                emitDebug("warn", "gatt_b003_read_failed", mapOf("address" to address, "reason" to "timeout"))
+                completeGattExchange(gatt, releaseNow = true)
+                return
+            }
+            if (values != null) {
+                markGattResolutionFailed(address, "connect_timeout", recoverable = true)
+            }
+            releaseConnection(gatt)
+        }
+
+        @Synchronized
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             if (activeGatt !== gatt) {
@@ -1345,40 +1503,47 @@ internal class BarnardController(
                 return
             }
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                cancelConnectWatchdog()
                 emitError("connect_failed", "status=$status", recoverable = true)
+            }
+            if ((status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) &&
+                peripheralReadValues[gatt.device.address]?.waitingForDisplayId == true
+            ) {
+                completeGattExchange(gatt, releaseNow = true)
+                return
+            }
+            if (status != BluetoothGatt.GATT_SUCCESS) {
                 val address = gatt.device?.address ?: ""
-                markGattResolutionFailed(
-                    address = address,
-                    reason = "connect_failed",
-                    recoverable = true,
-                    extra = mapOf("status" to status)
-                )
-                gatt.close()
-                peripheralReadValues.remove(address)
-                lastDiscoveryNameById.remove(address)
-                activeGatt = null
-                pumpConnectQueue()
+                if (peripheralReadValues.containsKey(address)) {
+                    markGattResolutionFailed(
+                        address = address,
+                        reason = "connect_failed",
+                        recoverable = true,
+                        extra = mapOf("status" to status)
+                    )
+                }
+                releaseConnection(gatt)
                 return
             }
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                cancelConnectWatchdog()
                 emitDebug("trace", "connected", mapOf("address" to gatt.device.address))
-                gatt.discoverServices()
+                if (!gatt.discoverServices()) {
+                    markGattResolutionFailed(gatt.device.address, "service_discovery_failed", recoverable = true)
+                    emitError("service_discovery_failed", "discoverServices failed", recoverable = true)
+                    releaseConnection(gatt)
+                }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                cancelConnectWatchdog()
-                val address = gatt.device?.address ?: ""
-                peripheralReadValues.remove(address)
-                lastDiscoveryNameById.remove(address)
-                gatt.close()
-                activeGatt = null
-                schedulePendingBoundaryRetry(address)
-                pumpConnectQueue()
+                val address = gatt.device.address
+                if (peripheralReadValues.containsKey(address)) {
+                    markGattResolutionFailed(address, "disconnected", recoverable = true)
+                }
+                releaseConnection(gatt)
             }
         }
 
         @SuppressLint("MissingPermission")
+        @Synchronized
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (activeGatt !== gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 markGattResolutionFailed(
                     address = gatt.device?.address ?: "",
@@ -1390,7 +1555,9 @@ internal class BarnardController(
                 finishConnection(gatt)
                 return
             }
-            val svc = gatt.getService(serviceUuid)
+            val services = gatt.services.asSequence().filter { it.uuid == serviceUuid }.take(4).toList()
+            peripheralReadValues[gatt.device.address]?.services = services
+            val svc = services.firstOrNull()
             if (svc == null) {
                 markGattResolutionFailed(
                     address = gatt.device?.address ?: "",
@@ -1403,9 +1570,42 @@ internal class BarnardController(
             }
 
             // v2 flow: B004 gates B002 -> B003
+            readB004ForResolution(gatt, svc)
+        }
+
+        @SuppressLint("MissingPermission")
+        private fun currentService(gatt: BluetoothGatt): BluetoothGattService? {
+            val values = peripheralReadValues[gatt.device.address]
+            return values?.services?.getOrNull(values.serviceIndex)
+                ?: gatt.services.singleOrNull { it.uuid == serviceUuid }
+        }
+
+        @SuppressLint("MissingPermission")
+        private fun finishService(gatt: BluetoothGatt, releaseNow: Boolean = false) {
+            val address = gatt.device.address
+            val values = peripheralReadValues[address]
+            if (values != null && values.serviceIndex < values.services.lastIndex) {
+                val next = values.serviceIndex + 1
+                peripheralReadValues[address] = GattReadValues(
+                    services = values.services,
+                    serviceIndex = next,
+                    resolved = values.resolved,
+                )
+                armConnectWatchdog(gatt, address, android.os.SystemClock.uptimeMillis())
+                readB004ForResolution(gatt, values.services[next])
+                return
+            }
+            if (releaseNow) releaseConnection(gatt) else finishConnection(gatt)
+        }
+
+        @SuppressLint("MissingPermission")
+        private fun readB004ForResolution(gatt: BluetoothGatt, svc: BluetoothGattService) {
             val eventCodeHashCh = svc.getCharacteristic(eventCodeHashCharUuid)
             if (eventCodeHashCh != null && hasConnectPermission()) {
-                gatt.readCharacteristic(eventCodeHashCh)
+                if (!gatt.readCharacteristic(eventCodeHashCh)) {
+                    markGattResolutionFailed(gatt.device.address, "b004_read_not_started", recoverable = true)
+                    finishService(gatt, releaseNow = true)
+                }
             } else {
                 markGattResolutionFailed(
                     address = gatt.device?.address ?: "",
@@ -1415,7 +1615,7 @@ internal class BarnardController(
                 emitDebug("warn", "gatt_b004_missing", mapOf(
                     "address" to (gatt.device?.address ?: "")
                 ))
-                finishConnection(gatt)
+                finishService(gatt)
             }
         }
 
@@ -1434,10 +1634,12 @@ internal class BarnardController(
         }
 
         @SuppressLint("MissingPermission")
+        @Synchronized
         private fun handleCharacteristicRead(gatt: BluetoothGatt, uuid: UUID, status: Int, value: ByteArray) {
+            if (activeGatt !== gatt) return
             val address = gatt.device?.address ?: ""
-            val svc = gatt.getService(serviceUuid) ?: run {
-                finishConnection(gatt)
+            val svc = currentService(gatt) ?: run {
+                finishService(gatt)
                 return
             }
 
@@ -1463,7 +1665,7 @@ internal class BarnardController(
                     )
                 )
                 emitError("read_failed", "status=$status uuid=$uuid", recoverable = true)
-                finishConnection(gatt)
+                finishService(gatt)
                 return
             }
 
@@ -1488,20 +1690,23 @@ internal class BarnardController(
                             "address" to address,
                             "bytes" to value.size
                         ))
-                        finishConnection(gatt)
+                        finishService(gatt)
                         return
                     }
                     val rpidCh = svc.getCharacteristic(rpidCharUuid)
                     if (rpidCh != null && hasConnectPermission()) {
                         peripheralReadValues[address]?.rpidReadStartedAtMs = System.currentTimeMillis()
-                        gatt.readCharacteristic(rpidCh)
+                        if (!gatt.readCharacteristic(rpidCh)) {
+                            markGattResolutionFailed(address, "b002_read_not_started", recoverable = true)
+                            finishService(gatt, releaseNow = true)
+                        }
                     } else {
                         markGattResolutionFailed(
                             address = address,
                             reason = "b002_missing",
                             recoverable = true
                         )
-                        finishConnection(gatt)
+                        finishService(gatt)
                     }
                 }
 
@@ -1515,7 +1720,12 @@ internal class BarnardController(
                     // v2: always read B003 next.
                     val displayIdCh = svc.getCharacteristic(displayIdCharUuid)
                     if (displayIdCh != null && hasConnectPermission()) {
-                        gatt.readCharacteristic(displayIdCh)
+                        peripheralReadValues[address]?.waitingForDisplayId = true
+                        if (!gatt.readCharacteristic(displayIdCh)) {
+                            emitDebug("warn", "gatt_b003_read_failed", mapOf("address" to address, "reason" to "read_not_started"))
+                            val values = peripheralReadValues[address]
+                            completeGattExchange(gatt, releaseNow = values == null || values.serviceIndex >= values.services.lastIndex)
+                        }
                     } else {
                         emitDebug("warn", "gatt_b003_missing", mapOf(
                             "address" to address,
@@ -1543,10 +1753,11 @@ internal class BarnardController(
             }
         }
 
-        private fun completeGattExchange(gatt: BluetoothGatt) {
+        private fun completeGattExchange(gatt: BluetoothGatt, releaseNow: Boolean = false) {
             val address = gatt.device?.address ?: ""
             val values = peripheralReadValues[address]
 
+            values?.waitingForDisplayId = false
             val rpidData = values?.rpid
             if (rpidData != null) {
                 val rssi = discoveredRssi[address] ?: 0
@@ -1559,53 +1770,90 @@ internal class BarnardController(
                     beaconChain = beaconChain,
                 )
                 if (stablePeerEnin == null) {
+                    // Only the first supported crossing can bypass this backoff.
+                    if (BarnardV2Policy.isSupportedRpid(rpidData) &&
+                        isResolutionBackedOff(address, System.currentTimeMillis()) &&
+                        usedBoundaryRetryOverrides.add(address)
+                    ) {
+                        boundaryRetryOverrides.add(address)
+                    }
                     emitDebug("warn", "gatt_rpid_read_crossed_enin_boundary", mapOf(
                         "address" to address,
                         "startedAtMs" to values.rpidReadStartedAtMs,
                         "completedAtMs" to completedAtMs,
                     ))
                     retryAfterRpidBoundaryCrossing(gatt, address)
+                    if (releaseNow) releaseConnection(gatt)
                     return
                 }
                 val detectedDisplayIdHex = values.detectedDisplayId?.toHex()
-                emitDetection(completedAtMs, rssi, rpidData, detectedDisplayIdHex, lastDiscoveryNameById[address])
-                resolutionBackoffUntilMs.remove(address)
-                boundaryRetryBudget.clear(address)
-
-                if (rpidData.size == 17) {
+                if (BarnardV2Policy.isSupportedRpid(rpidData)) {
+                    emitDetection(completedAtMs, rssi, rpidData, detectedDisplayIdHex, lastDiscoveryNameById[address])
                     knownPeers[address] = KnownPeer(
                         rpidData,
                         stablePeerEnin.toLong(),
                         detectedDisplayIdHex,
                         lastDiscoveryNameById[address]
                     )
+                    values.resolved = true
+                    clearResolutionBackoff(address)
+                } else if (rpidData.size != 17) {
+                    markGattResolutionFailed(address, "payload_invalid_length", recoverable = false)
+                    emitDebug("warn", "payload_invalid_length", mapOf("length" to rpidData.size))
+                } else {
+                    markGattResolutionFailed(address, "payload_unsupported_version", recoverable = false)
+                    val version = rpidData[0].toInt() and 0xFF
+                    emitDebug("warn", "payload_unsupported_version", mapOf("formatVersion" to version))
                 }
+                boundaryRetryBudget.clear(address)
             }
 
-            finishConnection(gatt)
+            if (releaseNow) releaseConnection(gatt) else finishService(gatt)
         }
     }
 
     // MARK: - GATT Server Callback (v2)
 
-    private val gattServerCallback = object : BluetoothGattServerCallback() {
+    private inner class GattServerCallback : BluetoothGattServerCallback() {
+        @Volatile lateinit var server: BluetoothGattServer
+
+        @SuppressLint("MissingPermission")
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+            val success = status == BluetoothGatt.GATT_SUCCESS
+            if (!serviceRegistration.complete(server, success)) return
+            if (!success) {
+                server.close()
+                emitError("gatt_service_add_failed", "status=$status", recoverable = true)
+                return
+            }
+            emitDebug("info", "gatt_server_started", mapOf(
+                "characteristics" to listOf("RPID", "displayId", "EventCodeHash")
+            ))
+        }
+
         @SuppressLint("MissingPermission")
         override fun onCharacteristicReadRequest(
             device: BluetoothDevice,
             requestId: Int,
             offset: Int,
             characteristic: BluetoothGattCharacteristic
-        ) {
-            val server = gattServer ?: return
+        ): Unit = synchronized(this@BarnardController) {
+            if (!serviceRegistration.owns(server)) return@synchronized
+
+            fun respond(value: ByteArray): Boolean {
+                if (offset !in 0..value.size) {
+                    server.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
+                    return false
+                }
+                val slice = if (offset == 0) value else value.copyOfRange(offset, value.size)
+                server.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
+                return true
+            }
 
             when (characteristic.uuid) {
                 rpidCharUuid -> {
                     val payload = computePayload(System.currentTimeMillis())
-                    val slice =
-                        if (offset <= 0) payload
-                        else if (offset >= payload.size) ByteArray(0)
-                        else payload.copyOfRange(offset, payload.size)
-                    server.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
+                    if (!respond(payload)) return@synchronized
                     emitDebug(
                         "trace",
                         "gatt_respond_rpid",
@@ -1622,16 +1870,12 @@ internal class BarnardController(
                         emitDebug("trace", "gatt_reject_display_id_read", mapOf(
                             "reason" to "not_joined_to_event"
                         ))
-                        return
+                        return@synchronized
                     }
 
                     // v2: event-scoped 4-byte SHA256(TEK)[0:4].
                     val displayId = BarnardCrypto.displayId4(currentTek)
-                    val slice =
-                        if (offset <= 0) displayId
-                        else if (offset >= displayId.size) ByteArray(0)
-                        else displayId.copyOfRange(offset, displayId.size)
-                    server.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
+                    if (!respond(displayId)) return@synchronized
                     emitDebug("trace", "gatt_respond_display_id", mapOf(
                         "bytes" to displayId.size
                     ))
@@ -1639,11 +1883,7 @@ internal class BarnardController(
 
                 eventCodeHashCharUuid -> {
                     val hash = getEventCodeHash()
-                    val slice =
-                        if (offset <= 0) hash
-                        else if (offset >= hash.size) ByteArray(0)
-                        else hash.copyOfRange(offset, hash.size)
-                    server.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
+                    if (!respond(hash)) return@synchronized
                     emitDebug("trace", "gatt_respond_event_code_hash", mapOf(
                         "bytes" to hash.size,
                         "isEmpty" to hash.isEmpty()
@@ -1667,7 +1907,7 @@ internal class BarnardController(
             value: ByteArray?
         ) {
             // v2 has no writable characteristics.
-            val server = gattServer ?: return
+            if (serviceRegistration.registered !== server) return
             if (responseNeeded) {
                 server.sendResponse(device, requestId, BluetoothGatt.GATT_WRITE_NOT_PERMITTED, offset, null)
             }

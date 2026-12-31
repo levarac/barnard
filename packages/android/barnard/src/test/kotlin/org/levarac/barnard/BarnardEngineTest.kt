@@ -14,6 +14,28 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
+
+@Implements(Activity::class)
+internal class PermissionActivityShadow {
+    var acceptedCode: Int? = null
+    private var first = true
+
+    @Implementation
+    fun shouldShowRequestPermissionRationale(permission: String): Boolean = false
+
+    @Implementation
+    fun requestPermissions(permissions: Array<String>, requestCode: Int) {
+        if (first) {
+            first = false
+            throw IllegalStateException("Request refused")
+        }
+        acceptedCode = requestCode
+    }
+}
 
 /**
  * [BarnardEngine] persists TEK/eventCode state to `SharedPreferences` under
@@ -163,18 +185,51 @@ class BarnardEngineTest {
     }
 
     @Test
+    @Config(sdk = [28], shadows = [PermissionActivityShadow::class])
+    fun rejectedPermissionRequestCanBeRetried() {
+        val engine = BarnardEngine(newContext())
+        val activity = Activity()
+        engine.setActivity(activity)
+        val permission = android.Manifest.permission.ACCESS_FINE_LOCATION
+        var first: BarnardPermissionResult? = null
+        engine.requestPermissions { first = it }
+        val failure = first as? BarnardPermissionResult.Failed
+            ?: throw AssertionError("expected Failed, got $first")
+        assertEquals("E_REQUEST_PERMISSIONS", failure.error.code)
+        assertEquals(listOf(permission), engine.getPermissionStatus().requestablePermissions)
+
+        var retry: BarnardPermissionResult? = null
+        engine.requestPermissions { retry = it }
+        assertNull(retry)
+        val code = requireNotNull(Shadow.extract<PermissionActivityShadow>(activity).acceptedCode)
+        assertTrue(engine.onRequestPermissionsResult(
+            code, arrayOf(permission), intArrayOf(android.content.pm.PackageManager.PERMISSION_DENIED)
+        ))
+        assertTrue(retry is BarnardPermissionResult.Granted)
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun grantWithoutForwardedResultCompletesBothRequests() {
+        val permission = android.Manifest.permission.ACCESS_FINE_LOCATION
+        val app = org.robolectric.Shadows.shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>())
+        app.denyPermissions(permission)
+        val engine = BarnardEngine(newContext())
+        engine.setActivity(Robolectric.buildActivity(Activity::class.java).create().get())
+        val results = mutableListOf<BarnardPermissionResult>()
+        engine.requestPermissions { results.add(it) }
+        assertTrue(results.isEmpty())
+        app.grantPermissions(permission)
+        engine.requestPermissions { results.add(it) }
+        assertFalse(engine.onRequestPermissionsResult(0xB4D, arrayOf(permission), intArrayOf(0)))
+        assertEquals(2, results.size)
+        assertTrue(results.all { it is BarnardPermissionResult.Granted && it.status.missingPermissions.isEmpty() })
+    }
+
+    @Test
     fun requestPermissionsAlreadyInProgressFailsWithEPermissionRequestInProgress() {
         val engine = BarnardEngine(newContext())
-        // Real Activity.shouldShowRequestPermissionRationale() defaults to
-        // false and Robolectric has no shadow to override it; without forcing
-        // it true here, the first call's markPermissionsRequested() side
-        // effect would make isPermissionRequestBlocked() true for the second
-        // call (already requested + no rationale), so requestPermissions()
-        // would short-circuit to Granted before ever reaching the in-progress
-        // guard this test targets — a Robolectric/test-double limitation, not
-        // production behavior (on-device, the OS permission dialog is still
-        // showing at this point, which is a distinct state from "denied with
-        // no rationale").
+        // Exercise the requestable path as well as the default no-rationale state below.
         val activity = Robolectric.buildActivity(RationaleAlwaysTrueActivity::class.java).create().get()
         engine.setActivity(activity)
 
@@ -192,6 +247,24 @@ class BarnardEngineTest {
         assertEquals("E_PERMISSION_REQUEST_IN_PROGRESS", failed.error.code)
         // The first (still in-flight) request must remain untouched by the second call.
         assertNull(firstResult)
+    }
+
+    @Test
+    fun pendingRequestTakesPrecedenceWhenRationaleIsFalse() {
+        val engine = BarnardEngine(newContext())
+        engine.setActivity(Robolectric.buildActivity(Activity::class.java).create().get())
+        var first: BarnardPermissionResult? = null
+        engine.requestPermissions { first = it }
+        assertNull(first)
+
+        var second: BarnardPermissionResult? = null
+        engine.requestPermissions { second = it }
+        val failure = second as? BarnardPermissionResult.Failed
+            ?: throw AssertionError("expected Failed, got $second")
+        assertEquals("E_PERMISSION_REQUEST_IN_PROGRESS", failure.error.code)
+        assertNull(first)
+        engine.dispose()
+        assertTrue(first is BarnardPermissionResult.Failed)
     }
 
     @Test
@@ -215,7 +288,7 @@ class BarnardEngineTest {
     }
 }
 
-/** Test-only: forces `shouldShowRequestPermissionRationale` true so a second, still-pending [BarnardEngine.requestPermissions] call is not short-circuited by [isPermissionRequestBlocked]'s already-requested check. */
+/** Keeps denied permissions requestable after the first request. */
 private class RationaleAlwaysTrueActivity : Activity() {
     override fun shouldShowRequestPermissionRationale(permission: String): Boolean = true
 }

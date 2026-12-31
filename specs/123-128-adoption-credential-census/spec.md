@@ -237,11 +237,14 @@ A recovered event key with a matching self-certifying eventId but no verified
 Registry Event Definition MUST produce `registry_unverified`, never automatic
 adoption.
 
-The registry validates a replacement against the currently active definition:
-the referenced ID must match, the new ID must differ, the effective index must
-be strictly later than the active window, and the old/new validity intervals
-must not overlap. The SDK's local rotation validator checks this supplied
-chain shape; it does not treat a re-signed credential as a new identity.
+The registry and the SDK's local rotation validator check a replacement
+against the currently active definition. The referenced `replacesCredentialId`
+MUST match the active credential ID. The new credential ID MUST differ from
+the active ID. The `effectiveWindowIndex` MUST be strictly later than the
+active window index. A new signature alone does not change credential identity.
+
+The old and new validity intervals must not overlap. The registry checks
+this condition.
 
 After successful verification, a device derives its local v2 material:
 
@@ -324,14 +327,20 @@ For one candidate domain, the SDK MUST:
 
 1. verify signed B005 v2 bytes and Registry Event Definition binding;
 2. require all candidates to share the configured domain, window seconds,
-   policy epoch, current window, fresh observation (default at most 60
+   policy epoch, current window, credential validity at evaluation,
+   fresh observation (default at most 60
    seconds), and one authorized Census Authority key;
 3. reject `qualified > eligible`, unequal eligible denominators, or a sum of
    qualified candidate counts greater than the denominator;
 4. require the registry minimum eligible and qualified thresholds;
 5. choose only a unique top qualified count `Q` such that `2*Q > E`, where
    `E` is the shared local eligible denominator; and
-6. auto-adopt only when that winner is `open`.
+6. auto-adopt the winner only when every candidate is `open`.
+
+After the registry, domain and authority checks pass, the SDK checks
+admission mode before ranking candidates. If any candidate is `gated`, the
+SDK MUST return `requiresChooser` even if the winner is `open` and would
+have a unique qualified majority.
 
 Any registry-unverified, gated, stale, wrong-window, tie, no-majority,
 insufficient-evidence, or inconsistent-denominator case MUST show the chooser
@@ -379,9 +388,20 @@ their peripheral handle, RPI, raw observation count, or relayer count differs.
 Different valid signed bytes for the same tuple are
 `census_equivocation`: retain up to two exact payloads for diagnosis, block
 relay and automatic majority use, and report the conflict distinctly. It MUST
-NOT first-seen-win. The cache is bounded; capacity exhaustion is fail-closed.
-Artifacts expire when their census window has passed; expired tuples are not
-relayed or counted.
+NOT first-seen-win. An equivocated tuple MUST remain blocked for the rest
+of its window, even when a repeat of a retained payload returns `duplicate`.
+
+A full cache MUST reject a new, unexpired tuple with `capacity_exceeded`
+without recording it. The host MAY retry after pruning frees space if
+the tuple has not expired. The cache still checks duplicates and conflicts for
+existing tuples while full.
+
+Artifacts expire when their census window has passed. The cache keeps the
+largest `expiredThroughWindow` passed to `prune` as its `expiredWindowFloor`.
+It MUST remove exactly the entries with `windowIndex < expiredWindowFloor`.
+Entries at the floor stay cached. The cache MUST NOT re-admit tuples below
+the floor, even after it forgets individual expired tuples or receives a
+smaller pruning boundary. Expired tuples are never relayed or counted.
 
 ### Post-join N-window self-check
 

@@ -139,6 +139,13 @@ class MirrorFixtures:
 
 
 class SwiftMirrorFixtures(MirrorFixtures, unittest.TestCase):
+    def test_literal_dollar_brace_does_not_hide_declaration(self):
+        self.write(self.origin / "Extra.swift", 'let s = "${"\nstruct NativeOnly {}\n')
+        self.reference(self.missing_reference)
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("NativeOnly", result.stdout)
+
     language = "swift"
     suffix = ".swift"
     origin = Path("packages/swift/barnard/Sources")
@@ -152,6 +159,27 @@ class SwiftMirrorFixtures(MirrorFixtures, unittest.TestCase):
     interpolated_reference = 'let text = "value: \\(NativeOnly())"\n'
     interpolated_comment = 'let text = "\\( %s 0 )"\n'
     platform_source = "import Foundation\nstruct Shared { let text: String; let bytes: Data }\n"
+
+    def test_core_rejects_unlisted_imports(self):
+        for target, source in (
+            ("BarnardCore", "import Network"),
+            ("BarnardCore", "#if os(Linux)\n@_exported import struct /* name */ Other.Widget\n#endif"),
+            ("BarnardCoreC", "import BarnardCore; import Dispatch"),
+        ):
+            with self.subTest(source=source):
+                path = self.origin / target / "Nested/Extra.swift"
+                self.write(path, source)
+                result = self.check()
+                (self.root / path).unlink()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(str(path), result.stdout)
+
+    def test_core_imports_by_target(self):
+        self.write(self.origin / "BarnardCore/Shared.swift",
+                   'import Dispatch\nimport CSecp256k1\n// import Other\nlet text = "import Other"\n')
+        self.write(self.origin / "BarnardCoreC/Exports.swift", "import BarnardCore\n")
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_extended_regex_syntax_fails_closed(self):
         self.write(self.origin / "NativeOnly.swift", self.missing_declaration)
@@ -209,6 +237,13 @@ class SwiftMirrorFixtures(MirrorFixtures, unittest.TestCase):
 
 
 class AndroidMirrorFixtures(MirrorFixtures, unittest.TestCase):
+    def test_java_block_comment_ends_at_first_close(self):
+        self.write(self.origin / "Extra.java", "/* /* */ class NativeOnly {}\n")
+        self.reference(self.missing_reference)
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("NativeOnly", result.stdout)
+
     language = "android"
     suffix = ".kt"
     origin = Path("packages/android/barnard/src/main/kotlin/org/levarac/barnard")

@@ -33,6 +33,7 @@ public final class BarnardParticipantRelay {
     let validFrom: UInt32
     let validThrough: UInt32
     let expires: UInt32
+    let delegation: ClosedRange<UInt64>?
   }
   private let clock: any BarnardRelayMonotonicClock
   private let enin: any BarnardRelayEninSource
@@ -80,14 +81,18 @@ public final class BarnardParticipantRelay {
     guard case let .registryVerified(eventId, validFrom, validThrough, expires) = verifier.verifyRelayEnvelope(envelope, currentEnin: nowEnin),
       validFrom <= nowEnin, nowEnin < expires, expires <= validThrough,
       UInt64(expires) - UInt64(validFrom) <= 12 else { return .rejected }
-    candidates[digest] = Candidate(digest: digest, envelope: envelope, hop: container[1], eventId: eventId,
-      verifiedAt: clock.relayNowMilliseconds(), validFrom: validFrom, validThrough: validThrough, expires: expires)
+    let candidate = Candidate(digest: digest, envelope: envelope, hop: container[1], eventId: eventId,
+      verifiedAt: clock.relayNowMilliseconds(), validFrom: validFrom, validThrough: validThrough, expires: expires,
+      delegation: BarnardB005EnvelopeV2.delegationWindow(container: container))
+    guard isWithinRelayWindow(candidate, current: nowEnin) else { return .rejected }
+    candidates[digest] = candidate
     selectIfNeeded(force: selected == nil)
     if selected == digest, container[1] > 0 { retain(handle: peerHandle, now: clock.relayNowMilliseconds()) }
     return .accepted
   }
   private func isWithinRelayWindow(_ candidate: Candidate, current: UInt32) -> Bool {
     candidate.validFrom <= current && current < candidate.expires
+      && candidate.delegation?.contains(UInt64(current)) != false
   }
 
   /// Runs expiry, selection, contention, and lease decisions.
@@ -166,10 +171,15 @@ public final class BarnardParticipantRelay {
   private func startLease(now: Int64) {
     guard let key = selected, let c = candidates[key], c.hop < 2 else { return }
     let n = c.envelope.count
-    sink.startServingRelayContainer([3, c.hop + 1, UInt8(n >> 8), UInt8(n & 255)] + c.envelope)
     activeUntil = now + 30_000
+    sink.startServingRelayContainer([3, c.hop + 1, UInt8(n >> 8), UInt8(n & 255)] + c.envelope)
   }
-  private func stopLease() { if activeUntil != nil { sink.stopServingRelayContainer() }; activeUntil = nil; contentionUntil = nil }
+  private func stopLease() {
+    let wasServing = activeUntil != nil
+    activeUntil = nil
+    contentionUntil = nil
+    if wasServing { sink.stopServingRelayContainer() }
+  }
   private func deselect() { stopLease(); selected = nil; handles.removeAll(); overflowSeenAt = nil; lastDecisionEpoch = nil }
   private func teardownAll() { deselect(); candidates.removeAll() }
   private func randomUnit(digest: [UInt8], epoch: Int64, purpose: UInt8) -> Double {

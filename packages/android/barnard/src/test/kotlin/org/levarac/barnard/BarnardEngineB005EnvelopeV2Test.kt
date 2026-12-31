@@ -53,7 +53,7 @@ class BarnardEngineB005EnvelopeV2Test {
             address = seamAddress,
             value = value,
             b004EventCodeHash = b004EventCodeHash,
-            currentEnin = currentEnin,
+            receivedAtUnixSeconds = currentEnin * 300,
         )
         // onEvent is delivered through the main handler; drain it.
         shadowOf(Looper.getMainLooper()).idle()
@@ -65,6 +65,28 @@ class BarnardEngineB005EnvelopeV2Test {
 
     private fun hasHint(events: List<BarnardEvent>): Boolean =
         events.any { it is BarnardEvent.EventInfoHint }
+
+    @Test
+    fun authorityDirectRadioUsesSignedIntervalThroughLastSecond() {
+        val windows = File(findRepoRoot(), "test-vectors/b005-radio-window.txt").readLines()
+        for ((seconds, receiver) in listOf(300L to 600L, 600L to 300L, 10L to 300L)) {
+            val container = hex(windows.single { it.startsWith("signed_$seconds=") }.substringAfter('='))
+            val engine = BarnardEngine(newContext())
+            engine.configure(eninSeconds = receiver)
+            val events = mutableListOf<BarnardEvent>()
+            engine.onEvent = { events.add(it) }
+            fun receive(time: Long): BarnardB005ReceiverState {
+                events.clear()
+                engine.processEventInfoValue(seamAddress, container, ByteArray(0), time)
+                shadowOf(Looper.getMainLooper()).idle()
+                return requireNotNull(envelopeV2Event(events)).receiverState
+            }
+            assertEquals(BarnardB005ReceiverState.RADIO_SELF_VERIFIED, receive(102 * seconds - 1))
+            assertEquals(BarnardB005ReceiverState.UNVERIFIED, receive(102 * seconds))
+            if (seconds == 300L) assertEquals(BarnardB005ReceiverState.UNVERIFIED, receive(60_600))
+            if (seconds == 600L) assertEquals(BarnardB005ReceiverState.RADIO_SELF_VERIFIED, receive(60_600))
+        }
+    }
 
     @Test
     fun validVectorContainerEmitsRadioSelfVerifiedWithByteIdenticalRawContainer() {

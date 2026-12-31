@@ -163,3 +163,37 @@ describe('BarnardIdentity.proveKeyBinding (barnard#63 acceptance criterion 3)', 
     expect(sig.r).toMatch(/^[0-9a-f]{64}$/);
   });
 });
+
+it('rejects malformed signing bytes before calling native', async () => {
+  const { BarnardIdentity, nativeModule } = setup();
+  for (const value of ['abc', 'gg', '-1']) {
+    await expect(new BarnardIdentity().sign('event', value)).rejects.toThrow();
+  }
+  expect(nativeModule.sign).not.toHaveBeenCalled();
+});
+
+it('validates proof hash and challenge before calling native', async () => {
+  const { BarnardIdentity, nativeModule } = setup();
+  const identity = new BarnardIdentity();
+  const hash = '00'.repeat(32);
+  await expect(identity.proveRpidOwnership('event', 1, 'aa')).rejects.toThrow();
+  await expect(identity.proveRpidOwnership('event', 1, hash, 'xx')).rejects.toThrow();
+  await expect(identity.proveRpidOwnership('event', 1, hash, '00'.repeat(65536))).rejects.toThrow();
+  expect(nativeModule.proveRpidOwnership).not.toHaveBeenCalled();
+});
+
+it('requires a four-byte hex display ID', async () => {
+  const { BarnardIdentity, nativeModule } = setup();
+  for (const value of ['abc', 'gggggggg', '0011223344']) {
+    await expect(new BarnardIdentity().proveKeyBinding('event', value)).rejects.toThrow();
+  }
+  expect(nativeModule.proveKeyBinding).not.toHaveBeenCalled();
+});
+
+it('requires an exact non-negative ENIN', async () => {
+  const { BarnardIdentity, nativeModule } = setup();
+  for (const value of [-1, 1.5, NaN, Infinity, 2 ** 53]) {
+    await expect(new BarnardIdentity().proveRpidOwnership('event', value, '00'.repeat(32))).rejects.toThrow();
+  }
+  expect(nativeModule.proveRpidOwnership).not.toHaveBeenCalled();
+});

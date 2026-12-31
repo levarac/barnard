@@ -88,21 +88,6 @@ struct LabOptions {
     }
     return options
   }
-
-  /// `--log` read straight off the raw argument list.
-  ///
-  /// The reporter has to exist before parsing, because an argument error still
-  /// has to print a `RESULT=` line, and full parsing cannot happen before the
-  /// reporter exists without ordering the two the other way round. A hint read
-  /// is enough: a malformed `--log` simply produces no log file.
-  static func logPathHint(_ arguments: [String]) -> String? {
-    guard let flagIndex = arguments.firstIndex(of: "--log"),
-      arguments.index(after: flagIndex) < arguments.endIndex
-    else {
-      return nil
-    }
-    return arguments[arguments.index(after: flagIndex)]
-  }
 }
 
 enum LabOptionsError: Error, CustomStringConvertible {

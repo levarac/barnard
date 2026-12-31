@@ -85,10 +85,9 @@ public data class BarnardPermissionStatus(
  * Error accompanying a [BarnardPermissionResult.Failed], mirroring the
  * Flutter plugin's `MethodChannel.Result.error` codes for
  * `requestPermissions` (`E_DISPOSED`, `E_NO_ACTIVITY`,
- * `E_PERMISSION_REQUEST_IN_PROGRESS`). [status] carries the
- * last-known [BarnardPermissionStatus] as details, same as the original's
- * error `details` argument — `null` for `E_DISPOSED`, matching the
- * original passing `null` there too.
+ * `E_PERMISSION_REQUEST_IN_PROGRESS`, `E_REQUEST_PERMISSIONS`).
+ * [status] carries the last-known [BarnardPermissionStatus] or `null`
+ * for `E_DISPOSED` and `E_REQUEST_PERMISSIONS`.
  */
 public data class BarnardPermissionError(
     val code: String,

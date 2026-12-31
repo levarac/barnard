@@ -207,7 +207,7 @@ public final class BarnardEventInfoDiscoverySession {
   @discardableResult
   public func observe(_ info: BarnardEventInfo, now: TimeInterval) -> BarnardEventInfoDiscoveryObservation {
     if now - startedAt >= 300 {
-      startedAt = now
+      startedAt += floor((now - startedAt) / 300) * 300
       namesByHash.removeAll()
       additionalNamesOmitted = false
       additionalEventsOmitted = false
@@ -238,20 +238,53 @@ public final class BarnardEventInfoRetryBudget {
   private var attempts: [UUID: Int] = [:]
   private var retryAfter: [UUID: TimeInterval] = [:]
   private var semanticUnavailable: Set<UUID> = []
-  private var lastSeen: [UUID: TimeInterval] = [:]
+  private var startedAt: TimeInterval?
+  private var pending: Set<UUID> = []
 
   public init() {}
   public func canStart(_ peer: UUID, now: TimeInterval) -> Bool {
     synchronized {
       prune(now: now)
-      lastSeen[peer] = now
-      return !semanticUnavailable.contains(peer) && (attempts[peer] ?? 0) < 2 && now >= (retryAfter[peer] ?? 0)
+      return eligible(peer, now: now)
+    }
+  }
+  private func eligible(_ peer: UUID, now: TimeInterval) -> Bool {
+    !pending.contains(peer) && !semanticUnavailable.contains(peer)
+      && (attempts[peer] ?? 0) < 2 && now >= (retryAfter[peer] ?? 0)
+  }
+  func beginAttempt(_ peer: UUID, now: TimeInterval) -> Bool {
+    synchronized {
+      prune(now: now)
+      guard eligible(peer, now: now) else { return false }
+      pending.insert(peer)
+      return true
+    }
+  }
+  func retryDue(_ peer: UUID, now: TimeInterval) -> Bool {
+    synchronized {
+      prune(now: now)
+      return retryAfter[peer] != nil && eligible(peer, now: now)
+    }
+  }
+
+  func canConnect(_ peer: UUID, now: TimeInterval, eventInfoOnly: Bool = false) -> Bool {
+    !eventInfoOnly || retryDue(peer, now: now)
+  }
+  func releaseUnreadAttempt(_ peer: UUID) {
+    synchronized { _ = pending.remove(peer) }
+  }
+  func endConnection(_ peer: UUID, now: TimeInterval) {
+    synchronized {
+      prune(now: now)
+      guard pending.remove(peer) != nil else { return }
+      attempts[peer, default: 0] += 1
+      retryAfter[peer] = now + 30
     }
   }
   @discardableResult public func recordRecoverableFailure(_ peer: UUID, now: TimeInterval) -> TimeInterval? {
     synchronized {
       prune(now: now)
-      lastSeen[peer] = now
+      pending.remove(peer)
       let next = (attempts[peer] ?? 0) + 1
       attempts[peer] = next
       guard next < 2 else { return nil }
@@ -264,7 +297,7 @@ public final class BarnardEventInfoRetryBudget {
   public func recordSuccessfulAttempt(_ peer: UUID, now: TimeInterval) {
     synchronized {
       prune(now: now)
-      lastSeen[peer] = now
+      pending.remove(peer)
       attempts[peer] = (attempts[peer] ?? 0) + 1
       retryAfter.removeValue(forKey: peer)
     }
@@ -272,19 +305,21 @@ public final class BarnardEventInfoRetryBudget {
   public func recordSemanticUnavailable(_ peer: UUID, now: TimeInterval = Date().timeIntervalSince1970) {
     synchronized {
       prune(now: now)
-      lastSeen[peer] = now
+      pending.remove(peer)
       semanticUnavailable.insert(peer)
     }
   }
   public func clear(_ peer: UUID) {
     synchronized { remove(peer) }
   }
-  public func clearAll() {
+  public func clearAll() { reset(startingAt: nil) }
+  func reset(startingAt now: TimeInterval?) {
     synchronized {
+      pending.removeAll()
       attempts.removeAll()
       retryAfter.removeAll()
       semanticUnavailable.removeAll()
-      lastSeen.removeAll()
+      startedAt = now
     }
   }
   private func synchronized<T>(_ body: () -> T) -> T {
@@ -293,15 +328,18 @@ public final class BarnardEventInfoRetryBudget {
     return body()
   }
   private func remove(_ peer: UUID) {
+    pending.remove(peer)
     attempts.removeValue(forKey: peer)
     retryAfter.removeValue(forKey: peer)
     semanticUnavailable.remove(peer)
-    lastSeen.removeValue(forKey: peer)
   }
   private func prune(now: TimeInterval) {
-    let stalePeers = lastSeen.compactMap { peer, seenAt in
-      now >= seenAt && now - seenAt >= 300 ? peer : nil
-    }
-    stalePeers.forEach(remove)
+    guard let start = startedAt else { startedAt = now; return }
+    guard now - start >= 300 else { return }
+    startedAt = start + floor((now - start) / 300) * 300
+    pending.removeAll()
+    attempts.removeAll()
+    retryAfter.removeAll()
+    semanticUnavailable.removeAll()
   }
 }

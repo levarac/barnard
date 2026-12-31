@@ -136,6 +136,10 @@ boundary, the central emits no detection for that exchange and schedules a
 short retry without applying the normal per-peer connection cooldown, because
 the peer RPID cannot be attributed to one observation window without ambiguity.
 
+A change to ENIN mode, interval length or beacon chain MUST retire queued
+and active GATT reads before applying the new settings. A read started under
+the previous settings MUST NOT produce a detection under the new settings.
+
 ### 5.3 Central GATT self-recovery
 
 Central implementations MUST bound each active GATT exchange. If the platform
@@ -146,6 +150,20 @@ completion, failure, explicit reset, or disconnect. On timeout, the Central
 marks the resolution attempt as failed, cancels the peripheral connection,
 clears per-connection GATT state, releases the active slot, and resumes the
 connect queue.
+
+A callback from a retired connection MUST NOT release a newer connection
+to the same peer. An unexpected disconnect MUST release the active slot
+even if the Central has not processed the connection notification yet.
+A delayed B004 read MUST NOT run after the connection that scheduled it ends.
+
+A per-peer cooldown MUST NOT delay a queued peer that is ready. If all
+queued peers are cooling down, the Central MUST resume at the earliest
+expiry. An unexpected disconnect during RPID resolution counts as a
+recoverable failure for that peer, even when the platform reports success.
+An intentional disconnect after completion or a boundary crossing does not
+count as a failure. Once resolution finishes, a disconnect during the
+optional B005 read MUST NOT change the resolution backoff. The B005 retry
+limits still apply.
 
 This prevents one stalled iOS CoreBluetooth exchange from permanently blocking
 all later Scan results from reaching GATT resolution.
@@ -366,3 +384,18 @@ This is **not** part of the Barnard schema. Consumers customise the projection a
 - RFC 5869 (HKDF) — https://datatracker.ietf.org/doc/html/rfc5869
 - FIPS 197 (AES) — https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.197.pdf
 - Barnard issue #42 (this spec's primary source) — https://github.com/thegreeting/barnard/issues/42
+
+### Flutter RSSI retention
+
+The BLE client and mock retain the most recent `rssi.bufferMaxSamples`
+samples. Capacity must be positive. A mock override takes precedence.
+
+### Flutter method-channel decoding
+
+Every event, including a debug event, requires a timestamp. The Dart parser
+rejects incomplete records with a format error. The client forwards errors
+to the corresponding stream without buffering the record.
+Both `detection` and `rssi_update` require integer `rssi` and `enin`, including when either is zero.
+An absent or unknown event type is a format error and cannot produce a detection.
+
+The mock starts a fresh RSSI summary and push interval on join and leave.

@@ -26,6 +26,16 @@ import sys
 from pathlib import Path
 
 
+CORE_IMPORTS = {
+    "BarnardCore": {
+        "Dispatch",  # Serial key storage transactions
+        "CSecp256k1",  # Vendored signing backend on Apple platforms
+    },
+    "BarnardCoreC": {"BarnardCore"},  # C ABI wrappers
+}
+SWIFT_IMPORT = re.compile(
+    r"\bimport\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?([^\s.;]+)"
+)
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 STRING_START = re.compile(r'(#+)?("""|"|\')')
 DECLARATIONS = {
@@ -36,7 +46,7 @@ DECLARATIONS = {
 NON_NAMES = {"class", "interface", "func", "var", "let", "subscript"}
 
 
-def lexical_views(text):
+def lexical_views(text, suffix):
     """Return code and conservative references, preserving offsets and newlines."""
     code = list(text)
     references = list(text)
@@ -50,7 +60,7 @@ def lexical_views(text):
             return len(text) if end < 0 else end
         depth, pos = 1, start + 2
         while pos < len(text) and depth:
-            if text.startswith("/*", pos):
+            if suffix != ".java" and text.startswith("/*", pos):
                 depth += 1
                 pos += 2
             elif text.startswith("*/", pos):
@@ -89,9 +99,9 @@ def lexical_views(text):
         while pos < len(text):
             if text.startswith(delimiter, pos):
                 return pos + len(delimiter)
-            if text.startswith(swift_interpolation, pos):
+            if suffix == ".swift" and text.startswith(swift_interpolation, pos):
                 pos = interpolation_end(pos + len(swift_interpolation), "(")
-            elif text.startswith("${", pos):
+            elif suffix == ".kt" and text.startswith("${", pos):
                 pos = interpolation_end(pos + 2, "{")
             elif text[pos] == "\\" and not hashes and quote != '"""':
                 pos += 2
@@ -142,6 +152,14 @@ def manifest_paths(root, language):
             for entry in entries]
 
 
+def unlisted_imports(path, code, allowed):
+    for match in SWIFT_IMPORT.finditer(code):
+        module = match.group(1).strip("`")
+        if module not in allowed:
+            line = code.count("\n", 0, match.start()) + 1
+            yield f"Unexpected import {module}: {path}:{line}"
+
+
 def check(root, language):
     if language == "swift":
         origin = root / "packages/swift/barnard/Sources"
@@ -157,7 +175,9 @@ def check(root, language):
         if language == "swift" and "#/" in text:
             # Fail before comment erasure can hide references or declarations.
             raise ValueError(f"unsupported Swift extended regex (#/) in source: {path}")
-        return lexical_views(text)
+        return lexical_views(text, path.suffix)
+
+    invalid_imports = []
 
     def inventory(directory):
         if not directory.is_dir():
@@ -166,6 +186,10 @@ def check(root, language):
         for path in sorted(directory.rglob("*")):
             if path.is_file() and path.suffix in suffixes:
                 code, _ = source_views(path)
+                if language == "swift" and directory == origin:
+                    allowed = CORE_IMPORTS.get(path.relative_to(origin).parts[0])
+                    if allowed is not None:
+                        invalid_imports.extend(unlisted_imports(path.relative_to(root), code, allowed))
                 for name in declarations(code, language):
                     result.setdefault(name, []).append(path.relative_to(root))
         return result
@@ -174,7 +198,9 @@ def check(root, language):
     mirror_types = inventory(mirror)
     missing = native_types.keys() - mirror_types.keys()
     paths = manifest_paths(root, language)
-    status, checked, failures = 0, 0, 0
+    for error in invalid_imports:
+        print(error)
+    status, checked, failures = int(bool(invalid_imports)), 0, 0
     for relative, mirror_relative in paths:
         path = origin / relative if language == "swift" else origin / "kotlin/org/levarac/barnard" / relative
         if not path.is_file():

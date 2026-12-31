@@ -113,6 +113,13 @@ void main() {
       "debugLocalName": null,
     };
 
+    test("unknown and missing types cannot become detections", () {
+      for (final type in ["future", null, 1]) {
+        final m = {...baseMap, "type": type};
+        expect(() => parseBarnardEvent(m), throwsFormatException);
+      }
+    });
+
     test("decodes hex fields into Uint8List", () {
       final BarnardEvent event = parseBarnardEvent(baseMap);
       expect(event, isA<DetectionEvent>());
@@ -179,11 +186,22 @@ void main() {
       expect(() => parseBarnardEvent(m), throwsFormatException);
     });
 
-    test("missing enin defaults to 0", () {
+    test("only explicit zero ENIN is accepted", () {
       final Map<Object?, Object?> m = Map<Object?, Object?>.from(baseMap);
-      m.remove("enin");
+      m["enin"] = 0;
       final DetectionEvent d = parseBarnardEvent(m) as DetectionEvent;
       expect(d.enin, equals(0));
+      m.remove("enin");
+      expect(() => parseBarnardEvent(m), throwsFormatException);
+    });
+
+    test("both observation types require RSSI and ENIN", () {
+      for (final type in ["detection", "rssi_update"]) {
+        for (final field in ["rssi", "enin"]) {
+          final m = {...baseMap, "type": type}..remove(field);
+          expect(() => parseBarnardEvent(m), throwsFormatException);
+        }
+      }
     });
 
     test("payloadRaw is hex-decoded", () {
@@ -262,5 +280,26 @@ void main() {
       });
       expect(event, isA<ErrorEvent>());
     });
+  });
+
+  test("incomplete or contradictory permission data fails closed", () {
+    final status = <String, Object?>{
+      "permissions": {"scan": "denied"},
+      "requiredPermissions": ["scan"],
+      "missingPermissions": [],
+    };
+    expect(BarnardPermissionStatus.fromMap(status).allGranted, isFalse);
+    status["permissions"] = {"scan": "granted"};
+    status.remove("missingPermissions");
+    expect(BarnardPermissionStatus.fromMap(status).allGranted, isFalse);
+    status["missingPermissions"] = [];
+    status["permissions"] = {};
+    expect(BarnardPermissionStatus.fromMap(status).allGranted, isFalse);
+    status["requiredPermissions"] = [];
+    expect(BarnardPermissionStatus.fromMap(status).allGranted, isTrue);
+  });
+
+  test("missing event timestamps are rejected", () {
+    expect(() => parseBarnardEvent({"type": "error"}), throwsFormatException);
   });
 }

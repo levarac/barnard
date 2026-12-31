@@ -89,8 +89,15 @@ enum BarnardCrypto {
     eninSeconds: Int = 300,
     beaconChain: BeaconChainConfig = .ethereumMainnet
   ) -> UInt32 {
-    BarnardCoreCrypto.calculateEnin(
-      unixSeconds: Int64(Int(date.timeIntervalSince1970)),
+    representableEnin(for: date, mode: mode, eninSeconds: eninSeconds, beaconChain: beaconChain) ?? 0
+  }
+
+  private static func representableEnin(
+    for date: Date, mode: EninMode, eninSeconds: Int, beaconChain: BeaconChainConfig
+  ) -> UInt32? {
+    guard let seconds = Int64(exactly: date.timeIntervalSince1970.rounded(.down)) else { return nil }
+    return BarnardCoreCrypto.calculateEninIfRepresentable(
+      unixSeconds: seconds,
       mode: mode.coreValue,
       eninSeconds: Int64(eninSeconds),
       beaconChain: beaconChain.coreValue
@@ -104,13 +111,9 @@ enum BarnardCrypto {
     eninSeconds: Int = 300,
     beaconChain: BeaconChainConfig = .ethereumMainnet
   ) -> UInt32? {
-    BarnardCoreCrypto.stableReadEnin(
-      startedAtUnixSeconds: Int64(Int(startedAt.timeIntervalSince1970)),
-      completedAtUnixSeconds: Int64(Int(completedAt.timeIntervalSince1970)),
-      mode: mode.coreValue,
-      eninSeconds: Int64(eninSeconds),
-      beaconChain: beaconChain.coreValue
-    )
+    let start = representableEnin(for: startedAt, mode: mode, eninSeconds: eninSeconds, beaconChain: beaconChain)
+    let end = representableEnin(for: completedAt, mode: mode, eninSeconds: eninSeconds, beaconChain: beaconChain)
+    return start == end ? end : nil
   }
 
   static func computeEventCodeHash(_ eventCode: String) -> Data {

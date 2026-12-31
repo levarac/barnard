@@ -24,7 +24,7 @@ public class BarnardParticipantRelay(
     private val joinedEventProvider: BarnardRelayJoinedEventProvider,
     randomnessSeedMaterial: ByteArray,
 ) {
-    private data class Candidate(val digest: ByteArray, val envelope: ByteArray, var hop: Int, val eventId: ByteArray, val verifiedAt: Long, val validFrom: Long, val validThrough: Long, val expires: Long)
+    private data class Candidate(val digest: ByteArray, val envelope: ByteArray, var hop: Int, val eventId: ByteArray, val verifiedAt: Long, val validFrom: Long, val validThrough: Long, val expires: Long, val delegation: ULongRange?)
     private val electionKey = randomnessSeedMaterial.copyOf()
     private val candidates = linkedMapOf<String, Candidate>()
     private var selected: String? = null; private var pinUntil = 0L
@@ -32,7 +32,8 @@ public class BarnardParticipantRelay(
     private var overflowSeenAt: Long? = null
     private var activeUntil: Long? = null; private var contentionUntil: Long? = null; private var lastDecisionEpoch: Long? = null; private var stopped = false
 
-    private fun withinRelayWindow(c: Candidate, current: Long): Boolean = current in c.validFrom until c.expires
+    private fun withinRelayWindow(c: Candidate, current: Long): Boolean =
+        current in c.validFrom until c.expires && c.delegation?.contains(current.toULong()) != false
 
     public fun observe(container: ByteArray, peerHandle: ByteArray): BarnardRelayObservationResult {
         if (stopped || container.size !in 5..512 || container[0].toInt() != 3 || (container[1].toInt() and 255) > 2) return BarnardRelayObservationResult.REJECTED
@@ -41,12 +42,10 @@ public class BarnardParticipantRelay(
         if (current !in ENIN_RANGE) return BarnardRelayObservationResult.REJECTED
         if (n !in 1..508 || n + 4 != container.size) return BarnardRelayObservationResult.REJECTED
         val envelope = container.copyOfRange(4, container.size); val digest = MessageDigest.getInstance("SHA-256").digest(envelope); val key = digest.hex()
-        candidates[key]?.let { old ->
-            if (!withinRelayWindow(old, current)) {
-                candidates.remove(key)
-                if (selected == key) deselect()
-                return BarnardRelayObservationResult.REJECTED
-            }
+        val cached = candidates[key]
+        pruneCandidates(current)
+        cached?.let { old ->
+            if (key !in candidates) return BarnardRelayObservationResult.REJECTED
             old.hop = minOf(old.hop, container[1].toInt() and 255)
             if (selected == key && (container[1].toInt() and 255) > 0) retain(peerHandle, clock.nowMilliseconds())
             return BarnardRelayObservationResult.DUPLICATE
@@ -55,13 +54,17 @@ public class BarnardParticipantRelay(
         val verified = verifier.verify(envelope.copyOf(), current) as? BarnardRelayVerification.RegistryVerified ?: return BarnardRelayObservationResult.REJECTED
         if (verified.validFromEnin !in ENIN_RANGE || verified.validThroughEnin !in ENIN_RANGE || verified.relayExpiresAtEnin !in ENIN_RANGE) return BarnardRelayObservationResult.REJECTED
         if (current < verified.validFromEnin || current >= verified.relayExpiresAtEnin || verified.relayExpiresAtEnin > verified.validThroughEnin || verified.relayExpiresAtEnin - verified.validFromEnin !in 0..12) return BarnardRelayObservationResult.REJECTED
-        candidates[key] = Candidate(digest, envelope, container[1].toInt() and 255, verified.eventId.copyOf(), clock.nowMilliseconds(), verified.validFromEnin, verified.validThroughEnin, verified.relayExpiresAtEnin)
+        val candidate = Candidate(digest, envelope, container[1].toInt() and 255, verified.eventId.copyOf(), clock.nowMilliseconds(), verified.validFromEnin, verified.validThroughEnin, verified.relayExpiresAtEnin,
+            BarnardB005EnvelopeV2.delegationWindow(container))
+        if (!withinRelayWindow(candidate, current)) return BarnardRelayObservationResult.REJECTED
+        candidates[key] = candidate
         selectIfNeeded(selected == null); if (selected == key && (container[1].toInt() and 255) > 0) retain(peerHandle, clock.nowMilliseconds())
         return BarnardRelayObservationResult.ACCEPTED
     }
     public fun advance() {
         if (stopped) return; val now = clock.nowMilliseconds(); val current = eninSource.currentEnin() ?: run { teardown(); return }
-        candidates.entries.removeIf { !withinRelayWindow(it.value, current) }; if (selected != null && !candidates.containsKey(selected)) deselect(); selectIfNeeded(selected == null || now >= pinUntil)
+        pruneCandidates(current)
+        selectIfNeeded(selected == null || now >= pinUntil)
         handles.entries.removeIf { now - it.value >= 30_000 }
         var wasActive = false; activeUntil?.let { if (now >= it) { wasActive = true; stopLease() } }
         contentionUntil?.let { if (now >= it) { contentionUntil = null; if (relayCount(now) < 3) startLease(now) } }
@@ -72,6 +75,10 @@ public class BarnardParticipantRelay(
     }
     public fun invalidateDefinition() = teardown(); public fun signatureFailed() = teardown()
     public fun hostStop() { stopped = true; teardown() }; public val isServing: Boolean get() = activeUntil != null
+    private fun pruneCandidates(current: Long) {
+        candidates.entries.removeIf { !withinRelayWindow(it.value, current) }
+        if (selected != null && !candidates.containsKey(selected)) deselect()
+    }
     private fun selectIfNeeded(force: Boolean) {
         if (!force) return; val old = selected; val joined = joinedEventProvider.joinedEventId()
         selected = candidates.entries.sortedWith(

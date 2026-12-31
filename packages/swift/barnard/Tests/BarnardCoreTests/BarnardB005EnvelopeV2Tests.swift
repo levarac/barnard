@@ -68,7 +68,11 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
     // Name starts at container offset 4 (container header) + 1 (envelopeVersion) + 20 + 20 + 32 + 1 (n)
     // + 33*n (keys) + 25 (a offset into fixed window fields) = 136 for vector 1 (n = 1).
     let nameStart = 136
+    let recoverer = AlwaysAcceptingRecoverer(key: hex(v["authority_public_key"]!))
+    container[nameStart] = 0x58
+    XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
     container[nameStart] = 0xff // invalid UTF-8 lead byte, same length as the original name
+    XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
     XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator))
   }
 
@@ -83,11 +87,35 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
     let decomposedJamo: [UInt8] = [0xe1, 0x84, 0x80, 0xe1, 0x85, 0xa1]
     var name = decomposedJamo
     name += [UInt8](repeating: UInt8(ascii: "x"), count: nameLength - decomposedJamo.count)
-    container.replaceSubrange(nameStart..<(nameStart + nameLength), with: name)
-    // Discriminating: `verify` calls `strictDisplayName` (which consults `nameValidator`)
-    // before it ever computes the signature digest, so this rejection can only come from the
-    // name check, never from a signature mismatch caused by the mutated name bytes.
+    // Hold recovery constant so the stale signature cannot mask a missing NFC check.
+    let recoverer = AlwaysAcceptingRecoverer(key: hex(v["authority_public_key"]!))
+    let range = nameStart..<(nameStart + nameLength)
+    container.replaceSubrange(range, with: [UInt8](repeating: 0x78, count: nameLength))
+    XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
+    container.replaceSubrange(range, with: name)
+    XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
     XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator))
+  }
+
+  /// Replacing certificate bytes invalidates the outer signature. Keep checking the
+  /// certificate with the native backend and supply the delegate only for that outer signature.
+  private struct VectorDelegateRecoverer: BarnardB005PublicKeyRecovering {
+    let outerR: [UInt8]
+    let delegate: [UInt8]
+    private let certificate: any BarnardB005PublicKeyRecovering
+
+    init(_ vectors: [String: String], hex: (String) -> [UInt8],
+         certificate: any BarnardB005PublicKeyRecovering = BarnardB005NativeRecoverer()) {
+      self.certificate = certificate
+      outerR = Array(hex(vectors["v2_container"]!).suffix(65).prefix(32))
+      delegate = hex(vectors["v2_delegate_public_key"]!)
+    }
+
+    func isValidCompressedKey(_ key: [UInt8]) -> Bool { certificate.isValidCompressedKey(key) }
+    func recover(recoveryId: Int, r: [UInt8], s: [UInt8], digest: [UInt8]) -> [UInt8]? {
+      if r == outerR { return delegate }
+      return certificate.recover(recoveryId: recoveryId, r: r, s: s, digest: digest)
+    }
   }
 
   func testParallaxSubstitutedKeySetIsRejected() throws {
@@ -102,6 +130,19 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
     let container = v["v2_container"]!
     XCTAssertEqual(container.components(separatedBy: originalKeyHex).count - 1, 1, "expected exactly one occurrence of the authority key")
     let mutated = hex(container.replacingOccurrences(of: originalKeyHex, with: substitutedKeyHex))
+    let recoverer = VectorDelegateRecoverer(v, hex: hex)
+    XCTAssertNil(BarnardB005EnvelopeV2.verify(container: mutated, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
+
+    // Keep the original signer (and its kid) and use gated mode to isolate the
+    // certificate eventId check from the open event-code hash check.
+    var envelope = hex(v["v2_envelope"]!)
+    envelope[107] = 1
+    let control = try XCTUnwrap(BarnardB005EnvelopeV2.encodeContainer(relayHopCount: 1, signedEnvelope: envelope))
+    XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: control, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
+    envelope[73] = 2
+    envelope.insert(contentsOf: hex(substitutedKeyHex), at: 74)
+    let expanded = try XCTUnwrap(BarnardB005EnvelopeV2.encodeContainer(relayHopCount: 1, signedEnvelope: envelope))
+    XCTAssertNil(BarnardB005EnvelopeV2.verify(container: expanded, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
     XCTAssertNil(BarnardB005EnvelopeV2.verify(container: mutated, currentEnin: 6_000_000, nameValidator: nameValidator))
   }
 
@@ -126,6 +167,9 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
     XCTAssertEqual(neg["pos_signed_delegation_cert"], oldCert)
     XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: hex(second), currentEnin: 6_000_000, nameValidator: nameValidator))
 
+    let recoverer = VectorDelegateRecoverer(v, hex: hex)
+    let control = try XCTUnwrap(container(withCertHex: oldCert))
+    XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: control, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
     for key in ["neg_inverted_window", "neg_zero_roles", "neg_unassigned_role", "neg_unknown_version",
                 "neg_unknown_field", "neg_missing_window", "neg_wrong_event", "neg_foreign_signer",
                 "neg_corrupt_signature"] {
@@ -133,6 +177,7 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
         XCTFail("\(key): could not build substitute container")
         continue
       }
+      XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer), key)
       XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator), key)
     }
   }
@@ -436,6 +481,34 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
     XCTAssertNil(refusal("Caf\u{00e9}"), "the NFC form of the same name must be accepted")
   }
 
+  func testEncoderDelegationCertificateVectors() throws {
+    let v = try load()
+    let base = vectorOneFields(v)
+    let cases = try loadFile("test-vectors/b005-encoder-certificates.txt")
+    XCTAssertEqual(cases.count, 7)
+    for (name, row) in cases {
+      let parts = row.split(separator: ",")
+      var cert = hex(v["v2_delegation_cert"]!)
+      switch parts[0] {
+      case "01": cert = [1]
+      case "damaged": cert[cert.count - 1] ^= 1
+      case "v2": break
+      default: return XCTFail("Unknown certificate in \(name)")
+      }
+      let expires = try XCTUnwrap(UInt32(parts[3]))
+      let fields = BarnardB005EnvelopeFields(
+        registrar: base.registrar, anchorOperator: base.anchorOperator,
+        nonce: parts[1] == "zero" ? [UInt8](repeating: 0, count: 32) : base.nonce,
+        authorityKeys: base.authorityKeys, joinMode: 1, eninSeconds: base.eninSeconds,
+        validFromEnin: try XCTUnwrap(UInt32(parts[2])), validThroughEnin: expires, relayExpiresAtEnin: expires,
+        eventCodeHash: base.eventCodeHash, eventDisplayName: base.eventDisplayName, delegationCert: cert)
+      switch BarnardB005EnvelopeV2.encodeUnsignedEnvelope(fields, nameValidator: nameValidator) {
+      case .success: XCTAssertEqual(parts[4], "encoded", name)
+      case .failure(let error): XCTAssertEqual(String(describing: error), String(parts[4]), name)
+      }
+    }
+  }
+
   /// The profile maximum: a 508-byte signed envelope inside a 512-byte container, which is the
   /// largest value B005 permits.
   ///
@@ -445,22 +518,38 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
   /// maximum that nobody can verify, and an acceptance-only test cannot see it. One byte over the
   /// bound must be a named refusal, never a shortened success.
   ///
-  /// From spec 122's formula `165 + 33n + L + C`: `n = 1`, `L = 64`, `C = 246` sums to exactly
-  /// 508, and the container adds its 4-byte header for exactly 512. Gated mode is used because
-  /// open mode would bind `eventCodeHash` to the derived `eventId` for an unrelated reason.
+  /// Two keys, a 55-byte name and a 222-byte signed certificate fill the envelope exactly.
   func testEncoderProducesTheProfileMaximumWithoutTruncating() throws {
     let v = try load()
-    func atSize(certLength: Int) -> BarnardB005EnvelopeFields {
+    let base = vectorOneFields(v)
+    let issuer = BarnardCoreSigning.deriveSigningKeyPair(deviceSecret: [UInt8](repeating: 7, count: 32), eventCode: "maximum")
+    let keys = (base.authorityKeys + [issuer.publicKeyCompressed]).sorted { $0.lexicographicallyPrecedes($1) }
+    let digest = try XCTUnwrap(BarnardB005EnvelopeV2.keySetDigest(keys))
+    let event = try XCTUnwrap(BarnardB005EnvelopeV2.computeEventId(
+      registrar: base.registrar, anchorOperator: base.anchorOperator, nonce: base.nonce, keySetDigest: digest))
+    let kid = Array(BarnardCoreCrypto.sha256(Array("levarac:cose-kid:v1\0".utf8) + issuer.publicKeyCompressed).prefix(8))
+    var header: [UInt8] = [0xa3, 1]
+    header += cborNegative47() + [3] + cborTextField("application/vnd.levarac.delegation-cert+cbor")
+    header += [4] + cborBytesField(kid)
+    var payload: [UInt8] = [0xa6, 1, 1, 2]
+    payload += cborBytesField(event) + [3] + cborBytesField(hex(v["v2_delegate_public_key"]!))
+    payload += [4, 1, 5] + cborUint(Int64(base.validFromEnin))
+    payload += [6] + cborUint(Int64(base.validThroughEnin))
+    let structure = try XCTUnwrap(BarnardB005EnvelopeV2.buildSigStructure(protected: header, payload: payload))
+    let signature = BarnardCoreSigning.signRecoverable(privateKey: issuer.privateKey, messageHash32: BarnardCoreCrypto.sha256(structure))
+    var cert: [UInt8] = [0xd2, 0x84]
+    cert += cborBytesField(header) + [0xa0] + cborBytesField(payload)
+    cert += cborBytesField(signature.r + signature.s)
+    XCTAssertEqual(cert.count, 222)
+    func atSize(nameLength: Int) -> BarnardB005EnvelopeFields {
       BarnardB005EnvelopeFields(
-        registrar: hex(v["registrar"]!), anchorOperator: hex(v["anchor_operator"]!), nonce: hex(v["nonce"]!),
-        authorityKeys: [hex(v["authority_public_key"]!)], joinMode: 1, eninSeconds: 300,
-        validFromEnin: 100, validThroughEnin: 112, relayExpiresAtEnin: 112,
-        eventCodeHash: hex(v["event_code_hash"]!),
-        eventDisplayName: String(repeating: "a", count: 64),
-        delegationCert: [UInt8](repeating: 7, count: certLength))
+        registrar: base.registrar, anchorOperator: base.anchorOperator, nonce: base.nonce,
+        authorityKeys: keys, joinMode: 1, eninSeconds: base.eninSeconds,
+        validFromEnin: base.validFromEnin, validThroughEnin: base.validThroughEnin, relayExpiresAtEnin: base.relayExpiresAtEnin,
+        eventCodeHash: base.eventCodeHash, eventDisplayName: String(repeating: "a", count: nameLength), delegationCert: cert)
     }
 
-    guard case .success(let unsigned) = BarnardB005EnvelopeV2.encodeUnsignedEnvelope(atSize(certLength: 246), nameValidator: nameValidator) else {
+    guard case .success(let unsigned) = BarnardB005EnvelopeV2.encodeUnsignedEnvelope(atSize(nameLength: 55), nameValidator: nameValidator) else {
       return XCTFail("the profile maximum must encode")
     }
     XCTAssertEqual(unsigned.toBeSigned.count, 508 - 65, "tbs is the envelope minus its signature")
@@ -475,9 +564,9 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
     XCTAssertEqual(BarnardB005EnvelopeV2.validateStructure(container: container), nil, "and the maximum must be structurally valid")
 
     // One byte over: a named refusal, not a shortened success.
-    if case .success(let over) = BarnardB005EnvelopeV2.encodeUnsignedEnvelope(atSize(certLength: 247), nameValidator: nameValidator) {
+    if case .success(let over) = BarnardB005EnvelopeV2.encodeUnsignedEnvelope(atSize(nameLength: 56), nameValidator: nameValidator) {
       XCTFail("509 bytes must be refused, not truncated to \(over.toBeSigned.count + 65)")
-    } else if case .failure(let e) = BarnardB005EnvelopeV2.encodeUnsignedEnvelope(atSize(certLength: 247), nameValidator: nameValidator) {
+    } else if case .failure(let e) = BarnardB005EnvelopeV2.encodeUnsignedEnvelope(atSize(nameLength: 56), nameValidator: nameValidator) {
       XCTAssertEqual(e, .envelopeLength, "one byte over the bound must name the length rule")
     }
   }
@@ -792,7 +881,9 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
       0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x40,
     ]
     let r = [UInt8](repeating: 0, count: 31) + [1]
-    let acceptingKey = [UInt8](repeating: 7, count: 33)
+    let acceptingKey = [UInt8](repeating: 1, count: 33) // first synthetic authority
+    let low = buildSyntheticContainer(keyCount: 1, signature: r + r + [0])
+    XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: low, currentEnin: 1000, nameValidator: nameValidator, recoverer: AlwaysAcceptingRecoverer(key: acceptingKey)))
     let signature = r + highS + [0]
     let container = buildSyntheticContainer(keyCount: 1, signature: signature)
     XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 1000, nameValidator: nameValidator, recoverer: AlwaysAcceptingRecoverer(key: acceptingKey)))
@@ -818,9 +909,14 @@ final class BarnardB005EnvelopeV2Tests: XCTestCase {
     let sigStart = certEnd - 64
     let r = [UInt8](repeating: 0, count: 31) + [1]
     envelope.replaceSubrange(sigStart..<(sigStart + 32), with: r)
+    let authority = AlwaysAcceptingRecoverer(key: hex(v["authority_public_key"]!))
+    let recoverer = VectorDelegateRecoverer(v, hex: hex, certificate: authority)
+    envelope.replaceSubrange((sigStart + 32)..<certEnd, with: r)
+    let low = try XCTUnwrap(BarnardB005EnvelopeV2.encodeContainer(relayHopCount: 1, signedEnvelope: envelope))
+    XCTAssertNotNil(BarnardB005EnvelopeV2.verify(container: low, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
     envelope.replaceSubrange((sigStart + 32)..<certEnd, with: highS)
     let container = BarnardB005EnvelopeV2.encodeContainer(relayHopCount: 1, signedEnvelope: envelope)!
-    XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: AlwaysAcceptingRecoverer(key: [UInt8](repeating: 7, count: 33))))
+    XCTAssertNil(BarnardB005EnvelopeV2.verify(container: container, currentEnin: 6_000_000, nameValidator: nameValidator, recoverer: recoverer))
   }
 
   // MARK: - Delegation certificate ENIN upper bound (parallax parity: 2^53-1, not 2^53)

@@ -67,6 +67,18 @@ final class BarnardCryptoTests: XCTestCase {
     XCTAssertNotEqual(rpiA, rpiB)
   }
 
+  func testPreEpochClockDoesNotTrapOrBindGATTReads() {
+    let epoch = Date(timeIntervalSince1970: 0)
+    for seconds in [-301.0, -1.0, -0.5] {
+      let before = Date(timeIntervalSince1970: seconds)
+      XCTAssertEqual(BarnardCrypto.calculateEnin(for: before), 0)
+      XCTAssertNil(BarnardCrypto.stableReadEnin(startedAt: before, completedAt: epoch))
+      XCTAssertNil(BarnardCrypto.stableReadEnin(startedAt: epoch, completedAt: before))
+      XCTAssertNil(BarnardCrypto.stableReadEnin(startedAt: before, completedAt: before))
+    }
+    XCTAssertEqual(BarnardCrypto.stableReadEnin(startedAt: epoch, completedAt: epoch), 0)
+  }
+
   func testCalculateEninFixedLengthFloorsToWindow() {
     // 300s window: unix seconds 900...1199 all map to ENIN 3.
     let date = Date(timeIntervalSince1970: 1000)

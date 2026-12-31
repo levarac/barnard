@@ -1,5 +1,6 @@
 // Use of this source code is governed by a BSD-style license.
 
+import CoreBluetooth
 import Foundation
 import XCTest
 import BarnardCore
@@ -202,6 +203,39 @@ final class BarnardEngineParticipantRelayTests: XCTestCase {
 
     // The tick interval must actually bound the overshoot it claims to.
     XCTAssertLessThan(BarnardEngine.relayTimerIntervalMilliseconds, BarnardEngine.relayDecisionBoundaryMilliseconds)
+  }
+
+  func testStopAndRestartDuringEnvelopeDeliveryDoesNotRestartRelay() throws {
+    let h = harness()
+    let engine = h.engine
+    engine.startScanInternal(state: .poweredOn) {}
+    defer { engine.stopScan() }
+    var deliveries = 0
+    engine.onEvent = { [unowned engine] event in
+      if case .eventInfoEnvelopeV2 = event {
+        deliveries += 1
+        engine.stopScan()
+        engine.startScanInternal(state: .poweredOn) {}
+      }
+    }
+    feed(h, try vectorContainer(hop: 0), peer: 1)
+    XCTAssertEqual(deliveries, 1)
+    XCTAssertFalse(engine.relayTimerIsScheduled)
+  }
+
+  func testStopAdvertiseDuringEnvelopeDeliveryKeepsRelayStopped() throws {
+    let h = harness()
+    let engine = h.engine
+    var deliveries = 0
+    engine.onEvent = { [unowned engine] event in
+      if case .eventInfoEnvelopeV2 = event {
+        deliveries += 1
+        engine.stopAdvertise()
+      }
+    }
+    feed(h, try vectorContainer(hop: 0), peer: 1)
+    XCTAssertEqual(deliveries, 1)
+    XCTAssertFalse(engine.relayTimerIsScheduled)
   }
 
   func testStoppingScanDisarmsTheEnginesTimer() throws {
@@ -520,19 +554,33 @@ final class BarnardEngineParticipantRelayTests: XCTestCase {
     try XCTUnwrap(try vectors("b005-envelope-v2")[key], "missing vector \(key)")
   }
 
-  private func vectors(_ name: String) throws -> [String: String] {
-    var directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-    for _ in 0..<20 {
-      let candidate = directory.appendingPathComponent("test-vectors/\(name).txt")
-      if let text = try? String(contentsOf: candidate, encoding: .utf8) {
-        return Dictionary(uniqueKeysWithValues: text.split(separator: "\n").compactMap { line in
-          let s = line.trimmingCharacters(in: .whitespaces)
-          guard !s.isEmpty, !s.hasPrefix("#"), let i = s.firstIndex(of: "=") else { return nil }
-          return (String(s[..<i]), String(s[s.index(after: i)...]))
-        })
-      }
-      directory.deleteLastPathComponent()
+  func testMissingRelayVectorIsAReadError() {
+    XCTAssertThrowsError(try vectors("missing-relay-fixture")) { error in
+      XCTAssertEqual((error as NSError).domain, NSCocoaErrorDomain)
+      XCTAssertEqual((error as NSError).code, NSFileReadNoSuchFileError)
     }
-    throw XCTSkip("test-vectors/\(name).txt not found")
+  }
+
+  private func vectors(_ name: String) throws -> [String: String] {
+    let candidate = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../../../test-vectors/\(name).txt").standardizedFileURL
+    let text = try String(contentsOf: candidate, encoding: .utf8)
+    return Dictionary(uniqueKeysWithValues: text.split(separator: "\n").compactMap { line in
+      let s = line.trimmingCharacters(in: .whitespaces)
+      guard !s.isEmpty, !s.hasPrefix("#"), let i = s.firstIndex(of: "=") else { return nil }
+      return (String(s[..<i]), String(s[s.index(after: i)...]))
+    })
+  }
+
+  func testRelayDecisionObservesCommittedServingState() throws {
+    let h = harness()
+    var states: [Bool] = []
+    h.engine.onEvent = { [weak engine = h.engine] event in
+      if case .relayDecision = event, let engine { states.append(engine.isRelayServing) }
+    }
+    feed(h, try vectorContainer(hop: 0), peer: 1)
+    finishContention(h)
+    h.engine.stopScan()
+    XCTAssertEqual(states, [true, false])
   }
 }

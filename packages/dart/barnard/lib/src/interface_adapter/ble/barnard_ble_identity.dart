@@ -62,11 +62,15 @@ class BarnardBleIdentity implements BarnardIdentity {
     required Uint8List eventIdHash,
     Uint8List? challenge,
   }) async {
+    if (eventIdHash.length != 32 || (challenge?.length ?? 0) > 0xffff) {
+      throw ArgumentError("Expected a 32-byte event ID hash and at most 65535 challenge bytes");
+    }
+    final hash = Uint8List.fromList(eventIdHash);
     final Map<Object?, Object?> result =
         (await _methods.invokeMethod<Map<Object?, Object?>>("proveRpidOwnership", {
           "eventCode": eventCode,
           "enin": enin,
-          "eventIdHash": bytesToHex(eventIdHash),
+          "eventIdHash": bytesToHex(hash),
           "challenge": challenge != null ? bytesToHex(challenge) : null,
         })) ??
         const {};
@@ -83,7 +87,7 @@ class BarnardBleIdentity implements BarnardIdentity {
     return RpidOwnershipProof(
       rpi: rpi,
       enin: enin,
-      eventIdHash: eventIdHash,
+      eventIdHash: hash,
       signingPublicKey: signingPublicKey,
       sig: BarnardSignature(r: r, s: s, v: v),
     );

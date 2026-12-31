@@ -1,6 +1,12 @@
 import { BarnardIdentityModule } from './NativeBarnardIdentity';
 import type { BarnardSignature, RpidOwnershipProof } from './types';
 
+function requireHex(value: string, field: string): void {
+  if (typeof value !== 'string' || value.length % 2 !== 0 || /[^0-9a-fA-F]/.test(value)) {
+    throw new TypeError(`${field} must contain whole hexadecimal bytes`);
+  }
+}
+
 /**
  * Barnard's per-event device signing identity (barnard#65).
  *
@@ -43,6 +49,7 @@ export class BarnardIdentity {
    * ECDSA signing.
    */
   async sign(eventCode: string, bytesHex: string): Promise<BarnardSignature> {
+    requireHex(bytesHex, 'bytesHex');
     return BarnardIdentityModule.sign(eventCode, bytesHex);
   }
 
@@ -53,7 +60,7 @@ export class BarnardIdentity {
    * TEK/RPIK or any other ENIN's RPI (barnard#63).
    *
    * `eventIdHashHex` must be 64 hex chars (32 bytes); `challengeHex`, if
-   * given, is arbitrary hex.
+   * given, is at most 65535 hex-encoded bytes.
    */
   async proveRpidOwnership(
     eventCode: string,
@@ -61,6 +68,15 @@ export class BarnardIdentity {
     eventIdHashHex: string,
     challengeHex?: string
   ): Promise<RpidOwnershipProof> {
+    if (!Number.isSafeInteger(enin) || enin < 0) {
+      throw new RangeError('ENIN must be a non-negative safe integer');
+    }
+    requireHex(eventIdHashHex, 'eventIdHashHex');
+    if (eventIdHashHex.length !== 64) throw new RangeError('Expected a 32-byte event ID hash');
+    if (challengeHex != null) {
+      requireHex(challengeHex, 'challengeHex');
+      if (challengeHex.length > 2 * 0xffff) throw new RangeError('Challenge exceeds 65535 bytes');
+    }
     const native = await BarnardIdentityModule.proveRpidOwnership(
       eventCode,
       enin,
@@ -85,6 +101,8 @@ export class BarnardIdentity {
    * `displayIdHex` must be 8 hex chars (4 bytes), matching `getMyDisplayId()`.
    */
   async proveKeyBinding(eventCode: string, displayIdHex: string): Promise<BarnardSignature> {
+    requireHex(displayIdHex, 'displayIdHex');
+    if (displayIdHex.length !== 8) throw new RangeError('Expected a four-byte display ID');
     return BarnardIdentityModule.proveKeyBinding(eventCode, displayIdHex);
   }
 }

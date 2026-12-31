@@ -211,7 +211,7 @@ selection policy is:
 2. otherwise prefer the verified envelope observed at the lowest hop count;
 3. break equal-hop ties by the earliest successful verification time, then by
    lexicographically smallest payload digest; and
-4. pin the selection for five minutes, unless it expires or becomes invalid.
+4. pin the selection for five minutes, unless it expires, its delegation certificate leaves its inclusive ENIN window, or it becomes invalid.
 
 Switching MUST stop old B005 serving before enabling new serving. Other events
 MAY remain in specification 113's display cache, never as simultaneous relays.
