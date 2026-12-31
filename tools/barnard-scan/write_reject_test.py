@@ -28,9 +28,11 @@ run. See README.md for setup.
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 
 from bleak import BleakClient, BleakScanner
+from bleak.exc import BleakError
 
 SERVICE_UUID = "0000b001-0000-1000-8000-00805f9b34fb"
 CHARS: dict[str, str] = {
@@ -95,11 +97,13 @@ async def _probe(device) -> int:
                     any_unexpected = 1
                 except Exception as exc:
                     msg = str(exc)
-                    lowered = msg.lower()
-                    rejected = (
-                        "permit" in lowered
-                        or "0x03" in msg
-                        or "writenotpermitted" in lowered
+                    rejected = isinstance(exc, BleakError) and (
+                        getattr(exc, "error_code", None) == 3
+                        or re.search(
+                            r"\bwrite\s*not\s*permitted\b|\bCBATTErrorDomain\s+Code=3\b"
+                            r"|\bATT(?: protocol)? error[: ]+0x03\b",
+                            msg, re.IGNORECASE,
+                        ) is not None
                     )
                     label_prefix = (
                         "REJECTED as expected" if rejected else "ERR (unexpected form)"

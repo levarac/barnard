@@ -9,10 +9,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 TOOLS = Path(__file__).resolve().parents[2] / "tools/barnard-scan"
 
 
+class BleakError(Exception):
+    pass
+
+
 def load(name):
     modules = {name: MagicMock() for name in (
         "bleak", "bleak.backends.device", "bleak.backends.scanner", "bleak.exc"
     )}
+    modules["bleak.exc"].BleakError = BleakError
     with patch.dict(sys.modules, modules):
         return runpy.run_path(str(TOOLS / name))
 
@@ -31,4 +36,11 @@ class ScanTools(unittest.IsolatedAsyncioTestCase):
         return await module["_probe"](MagicMock(address="test"))
 
     async def test_failed_read_fails_probe(self):
-        self.assertEqual(await self.probe(Exception("Write Not Permitted"), OSError()), 1)
+        self.assertEqual(await self.probe(BleakError("Write Not Permitted"), OSError()), 1)
+
+    async def test_requires_att_write_rejection(self):
+        for error in (PermissionError("Operation not permitted"), OSError("0x03"),
+                      BleakError("Read Not Permitted"), BleakError("0x0300")):
+            self.assertEqual(await self.probe(error), 1)
+        for message in ("Write Not Permitted", "CBATTErrorDomain Code=3", "ATT error 0x03"):
+            self.assertEqual(await self.probe(BleakError(message)), 0)
