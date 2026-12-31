@@ -46,6 +46,17 @@ internal class PendingGattServer : ShadowBluetoothGattServer() {
     }
 }
 
+@Implements(BluetoothGatt::class)
+internal class PendingGattRead : ShadowBluetoothGatt() {
+    val requested = mutableListOf<BluetoothGattCharacteristic>()
+
+    @Implementation
+    fun readCharacteristic(characteristic: BluetoothGattCharacteristic): Boolean {
+        requested.add(characteristic)
+        return true
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 internal class BarnardGattExchangeTest {
@@ -272,6 +283,46 @@ internal class BarnardGattExchangeTest {
         controller.leaveEvent()
         controller.joinEvent("fake-d")
         assertNull(controller.eventInfoValueForRead())
+    }
+
+    @Test
+    @Suppress("UNCHECKED_CAST")
+    @Config(shadows = [PendingGattRead::class])
+    fun failedEventInfoDoesNotHideSecondService() {
+        val second = BluetoothGattService(service.uuid, BluetoothGattService.SERVICE_TYPE_PRIMARY)
+        val reads = field("peripheralReadValues").get(controller) as MutableMap<String, Any>
+        val values = controller.javaClass.declaredClasses.single { it.simpleName == "GattReadValues" }
+        reads[device.address] = values.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+        val hash = BarnardCrypto.computeEventCodeHash("hall")
+        val payload = BarnardEventInfoCodec.serialize("hall", "Hall", hash)
+        for (svc in listOf(service, second)) {
+            for (name in listOf("eventCodeHashCharUuid", "eventInfoCharUuid")) {
+                svc.addCharacteristic(BluetoothGattCharacteristic(characteristic(name).uuid,
+                    BluetoothGattCharacteristic.PROPERTY_READ, BluetoothGattCharacteristic.PERMISSION_READ))
+            }
+            shadow.addDiscoverableService(svc)
+        }
+        val requested = (shadow as PendingGattRead).requested
+        shadow.setGattCallback(object : BluetoothGattCallback() {})
+        var hints = 0
+        controller.onEvent = { if (it is BarnardEvent.EventInfoHint) hints++ }
+        connected()
+        callback.onServicesDiscovered(gatt, BluetoothGatt.GATT_SUCCESS)
+        assertEquals(2, gatt.services.size)
+        for ((index, svc) in gatt.services.withIndex()) {
+            val code = svc.getCharacteristic(characteristic("eventCodeHashCharUuid").uuid)
+            val info = svc.getCharacteristic(characteristic("eventInfoCharUuid").uuid)
+            assertSame(code, requested.last())
+            code.setValue(if (index == 0) byteArrayOf(1) else hash)
+            callback.onCharacteristicRead(gatt, code, BluetoothGatt.GATT_SUCCESS)
+            assertSame(info, requested.last())
+            info.setValue(payload)
+            callback.onCharacteristicRead(gatt, info,
+                if (index == 0) BluetoothGatt.GATT_FAILURE else BluetoothGatt.GATT_SUCCESS)
+        }
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(1, hints)
+        assertTrue(reads.isEmpty())
     }
 
     @Test

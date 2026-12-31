@@ -377,8 +377,8 @@ The discovery and existing peer-resolution paths are independent:
 
 1. A Central MUST directly observe a `B001` advertisement before it treats a
    B005 read as a nearby hint.
-2. If `B005` is present, the Central MAY read it whether or not it already has
-   an event code.
+2. For each discovered `B001` service, the Central MAY read its `B005` if
+   present, regardless of other services’ results or whether it has an event code.
 3. The Central MUST treat a valid payload as an unauthenticated event discovery
    hint containing the name and hash. It MUST NOT synthesize an event-info hint
    from a malformed value, unsupported format version, `Read Not Permitted`, or

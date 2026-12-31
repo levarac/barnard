@@ -116,6 +116,7 @@ final class BarnardBleController: NSObject {
 
   /// Values read from a peripheral during v2 GATT exchange.
   private struct PeripheralGattValues {
+    var remainingServices: ArraySlice<CBService> = []
     var eventCodeHash: Data?
     var rpid: Data?
     var rpidReadStartedAt: Date?
@@ -748,6 +749,7 @@ final class BarnardBleController: NSObject {
       guard let pinned = self.activePeripheral, pinned.identifier == id else {
         return
       }
+      self.peripheralReadValues[id]?.remainingServices = []
       self.emitDebug(level: "warn", name: "gatt_exchange_timeout", data: [
         "id": id.uuidString,
         "seconds": self.connectTimeoutSeconds,
@@ -954,8 +956,33 @@ final class BarnardBleController: NSObject {
     finishConnection(peripheral)
   }
 
+  private func nextGattService(_ id: UUID, services: [CBService]? = nil) -> CBService? {
+    guard var values = peripheralReadValues[id] else { return nil }
+    if let services {
+      values.remainingServices = services.filter { $0.uuid == discoveryServiceUUID }[...]
+    }
+    guard let service = values.remainingServices.popFirst() else { return nil }
+    peripheralReadValues[id] = PeripheralGattValues(
+      remainingServices: values.remainingServices
+    )
+    peripheralCharacteristics.removeValue(forKey: id)
+    b004ReadRetries[id] = 0
+    return service
+  }
+
+  private func discoverCharacteristics(_ peripheral: CBPeripheral, service svc: CBService) {
+    peripheral.discoverCharacteristics(
+      [rpidCharacteristicUUID, displayIdCharacteristicUUID, eventCodeHashCharacteristicUUID],
+      for: svc
+    )
+  }
+
   private func finishConnection(_ peripheral: CBPeripheral) {
     let id = peripheral.identifier
+    if peripheral.state == .connected, let service = nextGattService(id) {
+      discoverCharacteristics(peripheral, service: service)
+      return
+    }
     peripheralCharacteristics.removeValue(forKey: id)
     peripheralReadValues.removeValue(forKey: id)
     b004ReadRetries.removeValue(forKey: id)
@@ -1298,16 +1325,13 @@ extension BarnardBleController: CBPeripheralDelegate {
       finishConnection(peripheral)
       return
     }
-    guard let services = peripheral.services, let svc = services.first(where: { $0.uuid == discoveryServiceUUID }) else {
+    guard let svc = nextGattService(peripheral.identifier, services: peripheral.services ?? []) else {
       markGattResolutionFailed(peripheral.identifier, reason: "service_not_found", recoverable: true)
       emitError(code: "service_not_found", message: "Barnard service not found", recoverable: true)
       finishConnection(peripheral)
       return
     }
-    peripheral.discoverCharacteristics(
-      [rpidCharacteristicUUID, displayIdCharacteristicUUID, eventCodeHashCharacteristicUUID],
-      for: svc
-    )
+    discoverCharacteristics(peripheral, service: svc)
   }
 
   func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {

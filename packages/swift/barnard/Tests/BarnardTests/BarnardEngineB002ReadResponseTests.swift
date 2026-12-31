@@ -123,6 +123,33 @@ final class BarnardEngineB002ReadResponseTests: XCTestCase {
 }
 
 final class BarnardEngineGattTests: XCTestCase {
+  func testEmptyEventInfoDoesNotHideSecondService() throws {
+    let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
+    let peer = UUID()
+    let first = CBMutableService(type: CBUUID(string: "0000B001-0000-1000-8000-00805F9B34FB"), primary: true)
+    let second = CBMutableService(type: first.uuid, primary: true)
+    let other = CBMutableService(type: CBUUID(string: "180A"), primary: true)
+    var hints = 0
+    engine.onEvent = { if case .eventInfoHint = $0 { hints += 1 } }
+    XCTAssertTrue(engine.beginGattAttempt(peer, eventInfoOnly: false, now: Date()))
+    XCTAssertTrue(engine.nextGattService(peer, services: [first, other, second]) === first)
+    let hash = BarnardCrypto.computeEventCodeHash("hall")
+    _ = engine.shouldReadRpid(peer, afterB004: Data())
+    XCTAssertTrue(engine.beginEventInfoRead(peer, available: true))
+    engine.processEventInfoValue(peripheralId: peer, value: Data(), b004EventCodeHash: Data(), receivedAtUnixSeconds: 100)
+    XCTAssertEqual(hints, 0)
+    XCTAssertTrue(engine.nextGattService(peer) === second)
+    XCTAssertNil(engine.peripheralReadValues[peer]?.eventCodeHash)
+    _ = engine.shouldReadRpid(peer, afterB004: hash)
+    XCTAssertTrue(engine.beginEventInfoRead(peer, available: true))
+    let payload = try BarnardEventInfoCodec.serialize(eventCode: "hall", eventDisplayName: "Hall", b004EventCodeHash: hash)
+    engine.processEventInfoValue(peripheralId: peer, value: payload,
+      b004EventCodeHash: try XCTUnwrap(engine.peripheralReadValues[peer]?.eventCodeHash), receivedAtUnixSeconds: 101)
+    XCTAssertEqual(hints, 1)
+    XCTAssertNil(engine.nextGattService(peer))
+    XCTAssertTrue(engine.eventInfoRetryBudget.canStart(peer, now: Date().timeIntervalSince1970))
+  }
+
   func testOnlyStartingScanResetsDiscoveryAndAttempts() {
     let engine = BarnardEngine(keyStorage: FixtureKeyStorage())
     let peer = UUID()
