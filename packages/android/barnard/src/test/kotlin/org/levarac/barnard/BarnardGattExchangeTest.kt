@@ -326,4 +326,28 @@ internal class BarnardGattExchangeTest {
         assertTrue(!registration.hasServer())
         assertTrue(!field("isAdvertising").getBoolean(controller))
     }
+
+    @Test
+    @Config(shadows = [PendingGattServer::class])
+    fun oldServerCannotPublishNewEventHashWhileJoinIsInProgress() {
+        val old = startWhileAdvertising(firstStart = true)
+        val prefs = field("prefs").get(controller) as android.content.SharedPreferences
+        var observed = false
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "eventCode") {
+                observed = true
+                old.gattServerCallback.onCharacteristicReadRequest(device, 1, 0, characteristic("eventCodeHashCharUuid"))
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        try {
+            controller.javaClass.getDeclaredMethod("joinEvent", String::class.java)
+                .apply { isAccessible = true }.invoke(controller, "fake-new-event")
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertTrue(observed)
+            assertTrue(old.responses.isEmpty())
+        } finally {
+            prefs.unregisterOnSharedPreferenceChangeListener(listener)
+        }
+    }
 }

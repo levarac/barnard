@@ -382,13 +382,15 @@ internal class BarnardController(
 
     private fun joinEvent(code: String) {
         resetPeerDiscoveryState("join_event")
-        eventCode = code
-        prefs.edit().putString("eventCode", code).apply()
-
         val deviceSecret = getOrCreateDeviceSecret()
-        currentTek = BarnardCrypto.deriveTekForEvent(deviceSecret, code)
-
-        rebuildGattServerIfNeeded()
+        val nextTek = BarnardCrypto.deriveTekForEvent(deviceSecret, code)
+        synchronized(this) {
+            eventCode = code
+            cachedReporterPayload = null
+            currentTek = nextTek
+            rebuildGattServerIfNeeded()
+            prefs.edit().putString("eventCode", code).apply()
+        }
 
         emitState("join_event")
         emitDebug("info", "join_event", mapOf(
@@ -399,13 +401,15 @@ internal class BarnardController(
 
     private fun leaveEvent() {
         resetPeerDiscoveryState("leave_event")
-        eventCode = null
-        prefs.edit().remove("eventCode").apply()
-
         val deviceSecret = getOrCreateDeviceSecret()
-        currentTek = BarnardCrypto.deriveTekForAnonymous(deviceSecret)
-
-        rebuildGattServerIfNeeded()
+        val nextTek = BarnardCrypto.deriveTekForAnonymous(deviceSecret)
+        synchronized(this) {
+            eventCode = null
+            cachedReporterPayload = null
+            currentTek = nextTek
+            rebuildGattServerIfNeeded()
+            prefs.edit().remove("eventCode").apply()
+        }
 
         emitState("leave_event")
         emitDebug("info", "leave_event", null)
@@ -669,14 +673,16 @@ internal class BarnardController(
 
     @SuppressLint("MissingPermission")
     private fun rebuildGattServerIfNeeded() {
+        val previous = serviceRegistration.clear()
         if (!hasConnectPermission()) return
-        serviceRegistration.clear()?.close()
+        previous?.close()
         if (isAdvertising) {
             buildAndAddGattServer()
         }
     }
 
     @SuppressLint("MissingPermission")
+    @Synchronized
     private fun buildAndAddGattServer(): Boolean {
         if (!hasConnectPermission()) {
             emitConstraint("permission_denied", "Missing BLUETOOTH_CONNECT permission", requiredAction = "grant_permission")
@@ -1643,8 +1649,8 @@ internal class BarnardController(
             requestId: Int,
             offset: Int,
             characteristic: BluetoothGattCharacteristic
-        ) {
-            if (!serviceRegistration.owns(server)) return
+        ): Unit = synchronized(this@BarnardController) {
+            if (!serviceRegistration.owns(server)) return@synchronized
 
             when (characteristic.uuid) {
                 rpidCharUuid -> {
@@ -1670,7 +1676,7 @@ internal class BarnardController(
                         emitDebug("trace", "gatt_reject_display_id_read", mapOf(
                             "reason" to "not_joined_to_event"
                         ))
-                        return
+                        return@synchronized
                     }
 
                     // v2: event-scoped 4-byte SHA256(TEK)[0:4].

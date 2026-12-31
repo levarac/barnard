@@ -809,13 +809,14 @@ public class BarnardEngine(private val appContext: Context) {
 
     public fun joinEvent(code: String) {
         resetPeerDiscoveryState("join_event")
-        eventCode = code
-        prefs.edit().putString("eventCode", code).apply()
-
         val deviceSecret = getOrCreateDeviceSecret()
-        currentTek = BarnardCrypto.deriveTekForEvent(deviceSecret, code)
-
-        rebuildGattServerIfNeeded()
+        val nextTek = BarnardCrypto.deriveTekForEvent(deviceSecret, code)
+        synchronized(this) {
+            eventCode = code
+            currentTek = nextTek
+            rebuildGattServerIfNeeded()
+            prefs.edit().putString("eventCode", code).apply()
+        }
 
         emitState("join_event")
         emitDebug("info", "join_event", mapOf(
@@ -826,20 +827,21 @@ public class BarnardEngine(private val appContext: Context) {
 
     public fun leaveEvent() {
         resetPeerDiscoveryState("leave_event")
-        // A supplied v2 container commits to one event. Leaving is the single
-        // call that unambiguously says this device is no longer part of it, so
-        // the container goes with it rather than staying on the air under a
-        // signature for an event the device has left. Joining and reconfiguring
-        // do not clear it: neither says the previous event ended, and a host
-        // that provisions a container before joining would lose it.
-        synchronized(eventInfoStateLock) { ownEnvelopeV2Container = null }
-        eventCode = null
-        prefs.edit().remove("eventCode").apply()
-
         val deviceSecret = getOrCreateDeviceSecret()
-        currentTek = BarnardCrypto.deriveTekForAnonymous(deviceSecret)
-
-        rebuildGattServerIfNeeded()
+        val nextTek = BarnardCrypto.deriveTekForAnonymous(deviceSecret)
+        synchronized(this) {
+            // A supplied v2 container commits to one event. Leaving is the single
+            // call that unambiguously says this device is no longer part of it, so
+            // the container goes with it rather than staying on the air under a
+            // signature for an event the device has left. Joining and reconfiguring
+            // do not clear it: neither says the previous event ended, and a host
+            // that provisions a container before joining would lose it.
+            synchronized(eventInfoStateLock) { ownEnvelopeV2Container = null }
+            eventCode = null
+            currentTek = nextTek
+            rebuildGattServerIfNeeded()
+            prefs.edit().remove("eventCode").apply()
+        }
 
         emitState("leave_event")
         emitDebug("info", "leave_event", null)
@@ -1093,14 +1095,16 @@ public class BarnardEngine(private val appContext: Context) {
 
     @SuppressLint("MissingPermission")
     private fun rebuildGattServerIfNeeded() {
+        val previous = serviceRegistration.clear()
         if (!hasConnectPermission()) return
-        serviceRegistration.clear()?.close()
+        previous?.close()
         if (isAdvertising) {
             buildAndAddGattServer()
         }
     }
 
     @SuppressLint("MissingPermission")
+    @Synchronized
     private fun buildAndAddGattServer(): Boolean {
         if (!hasConnectPermission()) {
             emitConstraint("permission_denied", "Missing BLUETOOTH_CONNECT permission", requiredAction = "grant_permission")
@@ -2194,8 +2198,8 @@ public class BarnardEngine(private val appContext: Context) {
             requestId: Int,
             offset: Int,
             characteristic: BluetoothGattCharacteristic
-        ) {
-            if (!serviceRegistration.owns(server)) return
+        ): Unit = synchronized(this@BarnardEngine) {
+            if (!serviceRegistration.owns(server)) return@synchronized
 
             when (characteristic.uuid) {
                 rpidCharUuid -> {
@@ -2221,7 +2225,7 @@ public class BarnardEngine(private val appContext: Context) {
                         emitDebug("trace", "gatt_reject_display_id_read", mapOf(
                             "reason" to "not_joined_to_event"
                         ))
-                        return
+                        return@synchronized
                     }
 
                     // v2: event-scoped 4-byte SHA256(TEK)[0:4].
