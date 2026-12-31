@@ -151,6 +151,10 @@ marks the resolution attempt as failed, cancels the peripheral connection,
 clears per-connection GATT state, releases the active slot, and resumes the
 connect queue.
 
+A callback from a retired connection MUST NOT release a newer connection
+to the same peer. A delayed B004 read belongs to the connection that
+scheduled it and MUST NOT run after that connection ends.
+
 A per-peer cooldown MUST NOT delay a queued peer that is ready. If all
 queued peers are cooling down, the Central MUST resume at the earliest
 expiry. An unexpected disconnect with a pending GATT read counts as a

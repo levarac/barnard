@@ -1241,9 +1241,12 @@ extension BarnardBleController: CBPeripheralDelegate {
             "error": error.localizedDescription,
           ])
           let generation = discoveryGeneration
+          let watchdog = connectWatchdog
           DispatchQueue.main.asyncAfter(deadline: .now() + b004ReadRetryDelaySeconds) { [weak self, weak peripheral] in
             guard let self = self, let peripheral = peripheral else { return }
-            guard generation == self.discoveryGeneration, self.activePeripheral?.identifier == id else { return }
+            guard generation == self.discoveryGeneration, self.activePeripheral === peripheral,
+                  self.connectWatchdog === watchdog, peripheral.state == .connected,
+                  self.peripheralReadValues[id] != nil else { return }
             peripheral.readValue(for: characteristic)
           }
           return

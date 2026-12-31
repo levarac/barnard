@@ -6,6 +6,10 @@ void main() {
   group("iOS GATT watchdog source invariants", () {
     for (final _SwiftSource source in <_SwiftSource>[
       _SwiftSource(
+        name: "Swift package",
+        path: "../../swift/barnard/Sources/Barnard/BarnardEngine.swift",
+      ),
+      _SwiftSource(
         name: "Flutter iOS",
         path: "ios/barnard/Sources/barnard/BarnardBleController.swift",
       ),
@@ -39,6 +43,8 @@ void main() {
         );
         expect(retry, contains("let generation = discoveryGeneration"));
         expect(retry, contains("generation == self.discoveryGeneration"));
+        expect(retry, contains("self.activePeripheral === peripheral"));
+        expect(retry, contains("self.connectWatchdog === watchdog"));
       });
 
       test("${source.name} keeps watchdog active until connection release", () {
