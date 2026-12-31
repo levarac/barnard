@@ -1,4 +1,7 @@
 import runpy
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -18,3 +21,13 @@ class SchemaChecks(unittest.TestCase):
         self.assertTrue(validates(schema, 2.0, SCRIPTS, {}))
         for invalid in (True, 1.5, 0.0, 3.0):
             self.assertFalse(validates(schema, invalid, SCRIPTS, {}))
+
+    def test_privacy_requires_schema_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for root in (Path(directory), Path(directory) / "missing", Path(__file__)):
+                result = subprocess.run(
+                    [sys.executable, SCRIPTS / "check-schema-privacy-invariant.py",
+                     "--schema-root", root], capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(str(root), result.stderr)
