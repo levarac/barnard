@@ -19,7 +19,6 @@ import android.bluetooth.le.ScanRecord
 import android.bluetooth.le.ScanResult
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import java.lang.management.ManagementFactory
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
@@ -316,19 +315,24 @@ internal class BarnardGattExchangeTest {
     }
 
     // BLOCKED alone can also mean contention inside Robolectric or another controller lock.
+    // java.lang.management is not in android.jar, so it is called by reflection.
     private fun awaitBlockedBy(thread: Thread, monitor: Any) {
-        val threads = ManagementFactory.getThreadMXBean()
-        val owner = Thread.currentThread().id
+        fun type(name: String) = Class.forName("java.lang.management.$name")
+        val threads = type("ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+        val threadInfo = type("ThreadMXBean").getMethod("getThreadInfo", Long::class.javaPrimitiveType)
+        val ownerId = type("ThreadInfo").getMethod("getLockOwnerId")
+        val lockInfo = type("ThreadInfo").getMethod("getLockInfo")
+        val lockHash = type("LockInfo").getMethod("getIdentityHashCode")
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (thread.isAlive && System.nanoTime() < deadline) {
-            val info = threads.getThreadInfo(thread.id) ?: break
-            val lock = info.lockInfo
-            if (info.threadState == Thread.State.BLOCKED && info.lockOwnerId == owner &&
-                lock?.className == monitor.javaClass.name && lock.identityHashCode == System.identityHashCode(monitor)
+            val info = threadInfo.invoke(threads, thread.id) ?: break
+            val lock = lockInfo.invoke(info)
+            if (thread.state == Thread.State.BLOCKED && ownerId.invoke(info) == Thread.currentThread().id &&
+                lock != null && lockHash.invoke(lock) == System.identityHashCode(monitor)
             ) return
             thread.join(10)
         }
-        throw AssertionError("Expected ${thread.name} to block on $monitor, got ${threads.getThreadInfo(thread.id)}")
+        throw AssertionError("Expected ${thread.name} to block on $monitor, got ${threadInfo.invoke(threads, thread.id)}")
     }
 
     private fun whileBlockedBy(monitor: Any, operation: () -> Unit, check: () -> Unit) {
