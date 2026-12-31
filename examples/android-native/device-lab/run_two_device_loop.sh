@@ -50,7 +50,7 @@ validate_bounded_integer() {
   case "$value" in
     ''|*[!0-9]*) fail "$name must be an integer in $minimum..$maximum" ;;
   esac
-  if [ "$value" -lt "$minimum" ] || [ "$value" -gt "$maximum" ]; then
+  if [ "${#value}" -gt "${#maximum}" ] || [ "$value" -lt "$minimum" ] || [ "$value" -gt "$maximum" ]; then
     fail "$name must be in $minimum..$maximum (got $value)"
   fi
 }
